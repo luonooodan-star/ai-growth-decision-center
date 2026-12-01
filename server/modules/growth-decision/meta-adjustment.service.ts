@@ -7,6 +7,7 @@ import {
 import axios from 'axios';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { centerIdentity } from '../../common/utils/center-identity';
+import { readCenterRole } from '../../common/utils/center-role';
 import { AdjustmentLocks } from '../../common/utils/adjustment-locks';
 import { LocalDatabaseService } from '@server/database/local-database.service';
 import { metaWorkspaceOrigin } from '@shared/meta-workspace';
@@ -197,6 +198,23 @@ export class MetaAdjustmentService {
         checkedAt: new Date().toISOString(),
       };
     }
+  }
+  async workspaceLink(cookie: string, centerOrigin: string) {
+    const username = centerIdentity.getStore();
+    const sid = cookie.split(';').map(s => s.trim()).find(s => /^center_session=[a-f0-9]{64}$/.test(s))?.slice('center_session='.length);
+    const local = readMetaLocalBridge();
+    const origin = metaWorkspaceOrigin(local?.workspaceOrigin);
+    if (!username || username === 'growth' || !sid || !local || !origin ||
+        await readCenterRole(username) !== 'operator')
+      throw new UnauthorizedException('请使用个人投放账号登录并配置本机桥');
+    if (new URL(origin).hostname !== new URL(centerOrigin).hostname)
+      throw new BadRequestException('两个 HTTPS 入口必须使用同一主机名');
+    const payload = Buffer.from(JSON.stringify({
+      purpose: 'workspace', username, id: randomUUID(), until: Date.now()+60000,
+      binding: createHmac('sha256', local.secret).update('device:'+sid).digest('hex'),
+    })).toString('base64url');
+    const signature = createHmac('sha256',local.secret).update(payload).digest('hex');
+    return { url: origin+'/growth-workspace?ticket='+payload+'.'+signature };
   }
   authorizationLink() {
     const username = centerIdentity.getStore();

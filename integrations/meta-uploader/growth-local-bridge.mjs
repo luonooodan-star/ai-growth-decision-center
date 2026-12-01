@@ -78,7 +78,7 @@ export function install(server, configFile) {
     renameSync(temporary, sessionFile);
     saved = next;
   };
-  const readTicket = (req) => {
+  const readTicket = (req, purpose) => {
     try {
       const ticket =
         new URL(req.url, workspace.origin).searchParams.get('ticket') || '';
@@ -93,6 +93,7 @@ export function install(server, configFile) {
         return null;
       const value = JSON.parse(Buffer.from(payload, 'base64url').toString());
       if (
+        value.purpose !== purpose ||
         !/^[a-zA-Z0-9_-]{1,40}$/.test(value.username) ||
         !/^[a-f0-9-]{36}$/.test(value.id) ||
         !Number.isFinite(value.until) ||
@@ -106,8 +107,68 @@ export function install(server, configFile) {
       return null;
     }
   };
+  // Independent from the legacy adjustment consent. The browser receives only
+  // an opaque device handle; the actual Meta credential stays inside this adapter.
+  const devices = new Map();
+  const deviceName = '__Host-growth-fb-device';
+  const deviceCookie = (id, age) => `${deviceName}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${age}`;
+  const fields = req => String(req.headers.cookie || '').split(';').map(s => s.trim());
+  const sidOf = req => fields(req).find(s=>/^center_session=[a-f0-9]{64}$/.test(s))?.slice('center_session='.length);
+  const bound = sid => createHmac('sha256',config.secret).update('device:'+sid).digest('hex');
+  async function workspaceRequest(req,res,next,path,handle) {
+    const launch = path === '/growth-workspace';
+    const ticket = launch ? readTicket(req,'workspace') : null;
+    const grant = launch ? ticket : devices.get(handle);
+    if (requestAuthority(req.headers)!==workspace.host || !req.socket.encrypted)
+      return reply(res,403,{error:'请使用原工具的 HTTPS 地址'});
+    if (!launch && ['/api/meta/connect','/api/meta/disconnect'].includes(path)) {
+      devices.delete(handle);
+      res.writeHead(303,{'Set-Cookie':deviceCookie('',0),Location:path, 'Cache-Control':'no-store'});return res.end();
+    }
+    const sid=sidOf(req);
+    const session=grant && Object.hasOwn(saved.sessions,grant.username) && saved.sessions[grant.username];
+    if (!sid || !grant || grant.username==='growth' || grant.until<=Date.now() ||
+        !equal(grant.binding,bound(sid)) || !session || session.until<=Date.now() ||
+        (!launch && grant.session!==session))
+      return reply(res,401,{error:'入口或个人授权无效。请返回决策中心「授权与连接」，绑定本人 Meta 后重新进入。'});
+    if (launch ? req.method!=='GET' : (!['GET','HEAD'].includes(req.method) && req.headers.origin!==workspace.origin))
+      return reply(res,403,{error:'请求来源无效'});
+    // Resolve only the employee session against the company's fixed loopback
+    // listener. Logout, password/role changes and center restarts take effect.
+    const response=await fetch('http://127.0.0.1:8081/api/center/me',{
+      headers:{cookie:'center_session='+sid},redirect:'error',signal:AbortSignal.timeout(3500)
+    });
+    const me=response.ok && await response.json();
+    if (!me?.sessionId || me.username!==grant.username || me.role!=='operator' ||
+        saved.sessions[grant.username]!==session || session.until<=Date.now() || grant.until<=Date.now())
+      return reply(res,401,{error:'个人登录或授权已变化，请重新进入'});
+    if (launch) {
+      if (Object.hasOwn(saved.used,ticket.id)) return reply(res,403,{error:'入口已使用'});
+      const direct=fields(req).find(s=>s.startsWith('meta_session='));
+      if (direct && direct!==session.cookie) return reply(res,409,{error:'本浏览器已有另一份 FB 登录，请先退出原工作台或使用独立浏览器配置'});
+      persist({...saved,used:{...saved.used,[ticket.id]:ticket.until}});
+      for (const [id,g] of devices) if(g.until<=Date.now())devices.delete(id);
+      if(handle)devices.delete(handle);
+      const id=randomBytes(32).toString('hex');
+      devices.set(id,{...ticket,session,until:Math.min(session.until,Date.now()+8*3600000)});
+      res.writeHead(303,{Location:'/', 'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+        'Set-Cookie':[deviceCookie(id,28800),'meta_session=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0']});return res.end();
+    }
+    // Supply ONLY the authenticated credential to the existing request. Do not
+    // forward it to assets, TikTok, OAuth, Vite internals or arbitrary routes.
+    req.headers.cookie=session.cookie;
+    const raw=req.rawHeaders;
+    for(let i=0;i<raw.length;i+=2)if(raw[i].toLowerCase()==='cookie')raw[i+1]=session.cookie;
+    next();
+  }
   // Explicit browser consent, served only by the existing HTTPS uploader.
   server.middlewares.use((req, res, next) => {
+    const path=req.url?.split('?')[0];
+    const handle=fields(req).find(s=>s.startsWith(deviceName+'='))?.slice(deviceName.length+1);
+    const personalApi=/^\/api\/meta\/(?:status|upload|upload-video-chunk|assets|ad-assets|ad-options|app-configs|page-configs|disconnect|ad-tasks(?:\/process)?|audience-tasks(?:\/process)?)$/.test(path);
+    if(path==='/growth-workspace'||(handle&&(personalApi||path==='/api/meta/connect'))){
+      void workspaceRequest(req,res,next,path,handle).catch(()=>reply(res,503,{error:'无法验证决策中心登录，请稍后重试'}));return;
+    }
     if (req.url?.split('?')[0] !== '/growth-center-link') return next();
     if (requestAuthority(req.headers) !== workspace.host)
       return reply(res, 403, { error: '请使用原工具配置地址打开授权页' });

@@ -222,6 +222,7 @@ async function bootstrap(): Promise<void> {
           !isMellowSharedRoute(request.method, request.path, username) &&
           request.path !==
             '/api/growth-decision/adjustments/authorization-link' &&
+          request.path !== '/api/growth-decision/adjustments/workspace-link' &&
           request.path !==
             '/api/growth-decision/adjustments/authorization-status' &&
           !(

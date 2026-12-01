@@ -19,6 +19,20 @@ export default function AuthorizationPage() {
   } = useAuthorization();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState('');
+  const openWorkspace = async () => {
+    setError('');
+    setOpening(true);
+    try {
+      const { data } = await axios.post('/api/growth-decision/adjustments/workspace-link', {});
+      const url = new URL(data.url);
+      if (url.protocol !== 'https:' || url.hostname !== location.hostname || url.pathname !== '/growth-workspace')
+        throw new Error('入口地址无效');
+      window.location.assign(url.href);
+    } catch (e) {
+      setError(axios.isAxiosError(e) && typeof e.response?.data?.message === 'string'
+        ? e.response.data.message : '无法打开 FB 工作台，请检查个人授权及 HTTPS 配置。');
+    } finally { setOpening(false); }
+  };
   const openMeta = async () => {
     setError('');
     // Open during the click gesture, before awaiting the signed link, so browsers
@@ -133,6 +147,11 @@ export default function AuthorizationPage() {
             <Button disabled={!username || opening} onClick={openMeta}>
               {opening ? '正在打开…' : '新窗口打开 Meta 授权 / 撤销页面'}
             </Button>
+            {username && username !== 'growth' && (
+              <Button variant="outline" disabled={opening || meta !== 'authorized'} onClick={openWorkspace}>
+                使用本人授权进入 FB 投放工作台
+              </Button>
+            )}
             <p className="text-xs leading-5 text-slate-500">
               授权页在新窗口打开，当前页面保留。授权后切回本页将重新检测，也可点击“重新检测”。检测只读取身份，不修改广告；已授权不代表拥有全部广告账户的操作权限。
             </p>

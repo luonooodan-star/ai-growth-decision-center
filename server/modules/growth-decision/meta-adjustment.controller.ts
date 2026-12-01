@@ -34,6 +34,13 @@ export class MetaAdjustmentController {
       throw new BadRequestException('仅允许本站确认提交');
     return req.headers.cookie || '';
   }
+  @Post('workspace-link') workspaceLink(@Req() req: Request) {
+    this.write(req);
+    const origin = req.headers.origin;
+    if (!req.secure || !origin || origin !== process.env.GROWTH_SECURE_CENTER_ORIGIN)
+      throw new BadRequestException('请从已配置的决策中心 HTTPS 入口进入');
+    return this.service.workspaceLink(req.headers.cookie || '', origin);
+  }
   @Get('account-billing-probe') billingProbe(@Req() req: Request) {
     return this.service.billingProbe(req.headers.cookie || '');
   }
