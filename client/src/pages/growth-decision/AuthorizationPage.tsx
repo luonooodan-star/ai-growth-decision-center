@@ -147,7 +147,7 @@ export default function AuthorizationPage() {
             <Button disabled={!username || opening} onClick={openMeta}>
               {opening ? '正在打开…' : '新窗口打开 Meta 授权 / 撤销页面'}
             </Button>
-            {username && username !== 'growth' && (
+            {username && (
               <Button variant="outline" disabled={opening || meta !== 'authorized'} onClick={openWorkspace}>
                 使用本人授权进入 FB 投放工作台
               </Button>

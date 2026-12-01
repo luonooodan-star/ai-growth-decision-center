@@ -204,7 +204,7 @@ export class MetaAdjustmentService {
     const sid = cookie.split(';').map(s => s.trim()).find(s => /^center_session=[a-f0-9]{64}$/.test(s))?.slice('center_session='.length);
     const local = readMetaLocalBridge();
     const origin = metaWorkspaceOrigin(local?.workspaceOrigin);
-    if (!username || username === 'growth' || !sid || !local || !origin ||
+    if (!username || !sid || !local || !origin ||
         await readCenterRole(username) !== 'operator')
       throw new UnauthorizedException('请使用个人投放账号登录并配置本机桥');
     if (new URL(origin).hostname !== new URL(centerOrigin).hostname)

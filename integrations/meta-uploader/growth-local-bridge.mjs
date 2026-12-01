@@ -127,7 +127,7 @@ export function install(server, configFile) {
     }
     const sid=sidOf(req);
     const session=grant && Object.hasOwn(saved.sessions,grant.username) && saved.sessions[grant.username];
-    if (!sid || !grant || grant.username==='growth' || grant.until<=Date.now() ||
+    if (!sid || !grant || grant.until<=Date.now() ||
         !equal(grant.binding,bound(sid)) || !session || session.until<=Date.now() ||
         (!launch && grant.session!==session))
       return reply(res,401,{error:'入口或个人授权无效。请返回决策中心「授权与连接」，绑定本人 Meta 后重新进入。'});

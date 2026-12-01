@@ -14,7 +14,7 @@ test('personal launch binds browser and employee; replay, logout, role change an
   const mac=value=>createHmac('sha256',secret).update(value).digest('hex');
   const write=(path,data)=>writeFileSync(path,JSON.stringify(data),{mode:0o600});
   write(file,{workspaceOrigin:origin,origin:'http://127.0.0.1:18761',secret});
-  write(file+'.users',{used:{},sessions:{alice:{cookie:'meta_session=fixture',until:Date.now()+60000}}});
+  write(file+'.users',{used:{},sessions:{alice:{cookie:'meta_session=fixture',until:Date.now()+60000},growth:{cookie:'meta_session=growth-fixture',until:Date.now()+60000}}});
   let handler,me={username:'alice',sessionId:'active',role:'operator'};
   const server=Object.assign(new EventEmitter(),{listening:false});
   install({httpServer:server,middlewares:{use:f=>{handler=f;}}},file);
@@ -45,6 +45,12 @@ test('personal launch binds browser and employee; replay, logout, role change an
   assert.equal((await call('/api/meta/upload',cookie,'POST','https://wrong.test')).status,403);
   assert.equal((await call('/api/tiktok/status',cookie)).forwarded,cookie);
   me={...me,username:'bob'};assert.equal((await call('/api/meta/status',cookie)).status,401);
+  me={...me,username:'growth'};
+  assert.equal((await call('/api/meta/status',cookie)).status,401);
+  const own=await call(link({username:'growth'}));assert.equal(own.status,303);
+  const ownCookie=own.headers['Set-Cookie'][0].split(';')[0]+'; center_session='+sid;
+  assert.equal((await call('/api/meta/status',ownCookie)).forwarded,'meta_session=growth-fixture');
+  me={...me,role:'designer'};assert.equal((await call('/api/meta/status',ownCookie)).status,401);
   me={username:'alice',sessionId:'active',role:'designer'};assert.equal((await call('/api/meta/status',cookie)).status,401);
   me=null;assert.equal((await call('/api/meta/status',cookie)).status,401);
   assert.equal((await call('/api/meta/status','meta_session=direct')).forwarded,'meta_session=direct');
