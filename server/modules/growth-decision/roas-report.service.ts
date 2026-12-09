@@ -90,7 +90,7 @@ export class RoasReportService {
       app_id: q.platform === 'all' ? [3, 12] : q.platform === 'ios' ? 3 : 12,
     };
     const base = { start_date: q.start, end_date: q.end };
-    const daily = await this.bi.part(
+    const dailyRequest = this.bi.part(
       {
         ...base,
         dataset: 'bi_ads.ads_paid_acquisition_daily',
@@ -110,7 +110,9 @@ export class RoasReportService {
       300000,
       'roas-report:v2',
     );
-    const cohort = await this.bi.part(
+    // Background refresh yields its second slot to interactive work.
+    if (dorisWorkPriority.getStore() === 'background') await dailyRequest;
+    const cohortRequest = this.bi.part(
       {
         ...base,
         dataset: 'bi_ads.ads_paid_acquisition_cohort_metric',
@@ -136,6 +138,7 @@ export class RoasReportService {
       300000,
       'roas-report:v2',
     );
+    const [daily, cohort] = await Promise.all([dailyRequest, cohortRequest]);
     const issues = [
       '收入沿用 Doris 同期群表时区；未独立核实。* 表示观察未完成；↓ 表示源累计收入较前一日回落。',
     ];

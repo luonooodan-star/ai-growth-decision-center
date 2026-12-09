@@ -11,7 +11,8 @@ export class DorisQueryGate {
     resolve: () => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
-  private lastScope = '';
+  private readonly lastTurn = new Map<string, number>();
+  private turn = 0;
   constructor(
     private readonly maxWaiting = 128,
     private readonly waitMs = 60000,
@@ -31,12 +32,23 @@ export class DorisQueryGate {
         : this.backgroundActive === 0
           ? this.waiting
           : [];
-      const next =
-        eligible.find((item) => item.scope !== this.lastScope) || eligible[0];
+      // Pick the least recently served scope, FIFO within each scope.
+      // Alternating only the last two busy users could starve a third user.
+      const next = eligible.reduce(
+        (best, item) =>
+          (this.lastTurn.get(item.scope) ?? 0) <
+          (this.lastTurn.get(best.scope) ?? 0)
+            ? item
+            : best,
+        eligible[0],
+      );
       if (!next) return;
       const item = this.waiting.splice(this.waiting.indexOf(next), 1)[0];
       clearTimeout(item.timer);
-      this.lastScope = item.scope;
+      this.lastTurn.delete(item.scope);
+      this.lastTurn.set(item.scope, ++this.turn);
+      if (this.lastTurn.size > this.maxWaiting + 2)
+        this.lastTurn.delete(this.lastTurn.keys().next().value!);
       this.active++;
       if (item.background) this.backgroundActive++;
       item.resolve();

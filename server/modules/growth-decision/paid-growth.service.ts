@@ -16,7 +16,7 @@ import {
 } from '@shared/paid-growth.interface';
 import { GrowthDataFetchService } from './growth-data-fetch.service';
 import { GrowthDecisionService } from './growth-decision.service';
-import { completeBiQuery } from './paid-growth-query';
+import { completeBiQuery, pairedD0Source } from './paid-growth-query';
 import { personalScopeKey } from '../../common/utils/personal-doris';
 import { centerIdentity } from '../../common/utils/center-identity';
 import { readCenterRole } from '../../common/utils/center-role';
@@ -112,8 +112,11 @@ export class PaidGrowthService {
         : {}),
     };
     const base = { start_date: q.date, end_date: q.date };
-    progress?.('正在读取消耗和安装');
-    const dailyRaw = await this.part(
+    const dailyOnly = designer || levels.includes('adgroups');
+    progress?.(
+      dailyOnly ? '正在读取消耗和安装' : '正在读取消耗、安装和 D0 收入及事件',
+    );
+    const dailyRequest = this.part(
       {
         ...base,
         dimensions: paidReportDimensions(levels, !designer),
@@ -129,12 +132,9 @@ export class PaidGrowthService {
       },
       q.refresh === '1',
     );
-    const daily = classifiedMediaPart(dailyRaw, q.media);
-    const campaignChannels = ['fresh', 'cached'].includes(dailyRaw.state)
-      ? campaignMediaById(dailyRaw.rows)
-      : undefined;
-    // Cohort source has no adgroup dimension: never allocate campaign revenue to adgroups.
-    if (designer || levels.includes('adgroups')) {
+    // Cohort source has no adgroup dimension. Never read revenue for designers.
+    if (dailyOnly) {
+      const daily = classifiedMediaPart(await dailyRequest, q.media);
       const unsupported: BiPart = {
         rows: [],
         state: 'unsupported',
@@ -165,21 +165,30 @@ export class PaidGrowthService {
       cohort_index: 0,
       cohort_unit: 'D',
     };
-    progress?.('正在读取 D0 收入和事件');
-    const readMetric = async (metric_id: string) => {
-      const part = await this.part(
+    const source = pairedD0Source((args) => this.query(args));
+    const readMetric = (metric_id: string) =>
+      this.part(
         {
           ...cohort,
           filters_json: JSON.stringify({ ...mature, metric_id }),
         },
         q.refresh === '1',
+        300000,
+        '',
+        false,
+        source,
       );
-      return classifiedMediaPart(part, q.media, campaignChannels);
-    };
-    const [revenue, events] = await Promise.all([
+    const [dailyRaw, revenueRaw, eventsRaw] = await Promise.all([
+      dailyRequest,
       readMetric('revenue'),
       readMetric('revenue_events'),
     ]);
+    const daily = classifiedMediaPart(dailyRaw, q.media);
+    const campaignChannels = ['fresh', 'cached'].includes(dailyRaw.state)
+      ? campaignMediaById(dailyRaw.rows)
+      : undefined;
+    const revenue = classifiedMediaPart(revenueRaw, q.media, campaignChannels);
+    const events = classifiedMediaPart(eventsRaw, q.media, campaignChannels);
     return {
       date: q.date,
       level: q.level,
@@ -242,6 +251,7 @@ export class PaidGrowthService {
     ttl = 300000,
     namespace = '',
     cacheOnly = false,
+    source: Parameters<typeof completeBiQuery>[0] = (args) => this.query(args),
   ): Promise<BiPart> {
     const key = personalScopeKey() + ':' + namespace + JSON.stringify(args);
     const raw = this.database.getBiCache(key);
@@ -269,7 +279,7 @@ export class PaidGrowthService {
     if (existing) return existing;
     const promise = (async (): Promise<BiPart> => {
       try {
-        const rows = await completeBiQuery((args) => this.query(args), args);
+        const rows = await completeBiQuery(source, args);
         const part: BiPart = {
           rows,
           state: 'fresh',

@@ -6,6 +6,17 @@ export function biSummary(days: BiDay[]) {
   return biSummaryFromRows(biRows(days));
 }
 
+/** Regroup raw amounts before computing the trend. A creative with no D0
+ * row should not erase revenue reported for other creatives in its channel. */
+export function biTrendPoint(day: BiDay) {
+  return {
+    row: biSummary([{ ...day, level: 'overall', levels: undefined }]),
+    stale: [day.daily, day.revenue, day.events].some(
+      (p) => p.state === 'stale',
+    ),
+  };
+}
+
 export function biSummaryFromRows(rows: BiRow[]) {
   const sum = (field: 'spend' | 'installs' | 'revenue' | 'events') =>
     !rows.length || rows.some((r) => r[field] === null)

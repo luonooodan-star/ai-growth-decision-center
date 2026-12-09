@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   configuredDorisUsers,
@@ -65,6 +65,13 @@ export function productSyncDue(
   );
 }
 const MCP_URL = process.env.DORIS_MCP_URL || 'http://192.168.3.102:8766/mcp';
+class ExpiredMcpSession extends Error {}
+type IdleSession = {
+  scope: string;
+  id: string;
+  nextId: number;
+  expires: number;
+};
 const KEYCHAIN_SERVICE = 'ai-growth-doris-superset-mcp';
 const DELIVERY_METRIC_KEYS: GrowthDeliveryMetricKey[] = [
   'spend',
@@ -97,6 +104,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     else this.activeRuns.delete(personalScopeKey());
   }
   private readonly queryGate = new DorisQueryGate();
+  private readonly idleSessions: IdleSession[] = [];
   private readonly metricPending = new Map<string, Promise<DorisQueryResult>>();
   private readonly completeReaders = new Map<string, DorisCompleteReader>();
   private get completeReader() {
@@ -143,6 +151,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    this.idleSessions.length = 0;
     if (this.timer) clearInterval(this.timer);
     if (this.observationTimer) clearInterval(this.observationTimer);
   }
@@ -2429,11 +2438,28 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
   private async executeQueryMetric(
     argumentsValue: Record<string, unknown>,
   ): Promise<DorisQueryResult> {
-    const result: unknown = await this.queryGate.run(
-      () => this.callMcpTool('query_metric', argumentsValue),
-      personalScopeKey(),
-      dorisWorkPriority.getStore() === 'background',
-    );
+    const queuedAt = Date.now();
+    let startedAt: number | undefined;
+    const background = dorisWorkPriority.getStore() === 'background';
+    const result: unknown = await this.queryGate
+      .run(
+        () => {
+          startedAt = Date.now();
+          return this.callMcpTool('query_metric', argumentsValue);
+        },
+        personalScopeKey(),
+        background,
+      )
+      .finally(() => {
+        const end = Date.now();
+        if (end - queuedAt >= 10000) {
+          const wait = (startedAt ?? end) - queuedAt;
+          const run = startedAt === undefined ? 0 : end - startedAt;
+          this.logger.warn(
+            `Doris 慢查询 ${background ? '后台' : '前台'} ${String(argumentsValue.dataset)} 排队 ${wait}ms，执行 ${run}ms`,
+          );
+        }
+      });
     const object: Record<string, unknown> | undefined =
       typeof result === 'object' && result !== null
         ? (result as Record<string, unknown>)
@@ -2536,7 +2562,62 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       this.keychainToken();
     if (!token)
       throw new Error('Doris MCP Key 未配置，请重新运行公司 Mac setup.sh');
-    let sessionId = '';
+    // Validate the current credential even on a hit. Never retain bearer tokens
+    // or use a session across owners / revisions. Splice leases it exclusively.
+    const scope =
+      personalScopeKey() +
+      ':' +
+      createHash('sha256').update(token).digest('hex');
+    const now = Date.now();
+    while (this.idleSessions.length && this.idleSessions[0].expires <= now)
+      this.idleSessions.shift();
+    const index = this.idleSessions.findIndex((s) => s.scope === scope);
+    const reused =
+      index >= 0 ? this.idleSessions.splice(index, 1)[0] : undefined;
+    let session = reused ?? (await this.openMcpSession(token, scope));
+    const call = () =>
+      this.postMcp(
+        token,
+        {
+          jsonrpc: '2.0',
+          id: session.nextId++,
+          method: 'tools/call',
+          params: { name, arguments: argumentsValue },
+        },
+        session.id,
+      );
+    const response = await call().catch(async (error: unknown) => {
+      // An expired server session (HTTP 404) rejected this read before execution.
+      // Do not replay slow queries, permission failures or arbitrary tool calls.
+      if (
+        !reused ||
+        name !== 'query_metric' ||
+        !(error instanceof ExpiredMcpSession)
+      )
+        throw error;
+      session = await this.openMcpSession(token, scope);
+      return call();
+    });
+    if (response.payload?.error)
+      throw new Error(
+        `Doris MCP：${response.payload.error.message || '查询失败'}`,
+      );
+    if (
+      session.id &&
+      response.payload?.result &&
+      !response.payload.result.isError
+    ) {
+      session.expires = Date.now() + 300000;
+      this.idleSessions.push(session);
+      if (this.idleSessions.length > 32) this.idleSessions.shift();
+    }
+    return response.payload?.result;
+  }
+
+  private async openMcpSession(
+    token: string,
+    scope: string,
+  ): Promise<IdleSession> {
     const initialize = await this.postMcp(token, {
       jsonrpc: '2.0',
       id: 1,
@@ -2547,27 +2628,13 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
         clientInfo: { name: 'ai-growth-decision-center', version: '1.0.0' },
       },
     });
-    sessionId = initialize.sessionId;
+    if (initialize.payload?.error) throw new Error('Doris MCP 会话初始化失败');
     await this.postMcp(
       token,
       { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-      sessionId,
+      initialize.sessionId,
     );
-    const response = await this.postMcp(
-      token,
-      {
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: { name, arguments: argumentsValue },
-      },
-      sessionId,
-    );
-    if (response.payload?.error)
-      throw new Error(
-        `Doris MCP：${response.payload.error.message || '查询失败'}`,
-      );
-    return response.payload?.result;
+    return { scope, id: initialize.sessionId, nextId: 2, expires: 0 };
   }
 
   private async postMcp(
@@ -2588,6 +2655,8 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       signal: AbortSignal.timeout(45_000),
     });
     const raw = await response.text();
+    if (sessionId && response.status === 404)
+      throw new ExpiredMcpSession('Doris MCP 会话已失效，请重新查询');
     if (!response.ok)
       throw new Error(
         `Doris MCP HTTP ${response.status}：请检查本人的授权及数据权限`,

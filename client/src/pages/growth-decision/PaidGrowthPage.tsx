@@ -364,6 +364,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           end: format(range.to, 'yyyy-MM-dd'),
           appId,
           media,
+          reuseDetail: designer || !requestedLevels.includes('adgroups'),
           refresh,
           revision: Date.now(),
         };
@@ -372,7 +373,8 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           previous.start === next.start &&
           previous.end === next.end &&
           previous.appId === next.appId &&
-          previous.media === next.media
+          previous.media === next.media &&
+          previous.reuseDetail === next.reuseDetail
           ? previous
           : next;
       });
@@ -962,6 +964,8 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         ))}
       <BiTrend
         scope={trendScope}
+        detailDays={days}
+        detailLoading={busy}
         target={trendTarget === undefined ? null : trendTarget * 100}
         wings={products.some(
           (p) =>

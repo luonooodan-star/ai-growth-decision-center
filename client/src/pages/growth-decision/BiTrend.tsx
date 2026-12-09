@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { getBiDay } from '@/api/paid-growth';
-import { biSummary, trendTickIndexes } from '@shared/bi-summary';
+import type { BiDay } from '@shared/paid-growth.interface';
+import { biSummary, biTrendPoint, trendTickIndexes } from '@shared/bi-summary';
 import { Button } from '@/components/ui/button';
 import { useAuthorization } from '@/components/AuthorizationContext';
 
@@ -10,6 +11,7 @@ type Scope = {
   appId: string;
   media: string;
   refresh: boolean;
+  reuseDetail: boolean;
   revision: number;
 };
 const shift = (date: string, n: number) =>
@@ -22,10 +24,14 @@ const money = (v: number | null) =>
 /** Port of paid-growth-bi's Trend: retain its controls and gap-aware plotting. */
 export function BiTrend({
   scope,
+  detailDays,
+  detailLoading,
   target,
   wings,
 }: {
   scope: Scope | null;
+  detailDays: BiDay[];
+  detailLoading: boolean;
   target: number | null;
   wings: boolean;
 }) {
@@ -39,7 +45,13 @@ export function BiTrend({
   const [days, setDays] = useState<
     Record<string, { row: ReturnType<typeof biSummary>; stale: boolean }>
   >({});
-  const [loading, setLoading] = useState(false);
+  const [loadingExtra, setLoading] = useState(false);
+  const loading = loadingExtra || (scope?.reuseDetail && detailLoading);
+  const detailPoints = useMemo(() => {
+    if (!scope?.reuseDetail)
+      return new Map<string, ReturnType<typeof biTrendPoint>>();
+    return new Map(detailDays.map((day) => [day.date, biTrendPoint(day)]));
+  }, [scope, detailDays]);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!scope) return;
@@ -51,6 +63,9 @@ export function BiTrend({
     void (async () => {
       try {
         for (let date = first; date <= scope.end; date = shift(date, 1)) {
+          // Only the extra dates in the seven-day view and adgroup reports
+          // need their own requests. Detail retries update the chart directly.
+          if (scope.reuseDetail && date >= scope.start) continue;
           const day = await getBiDay(
             {
               date,
@@ -62,12 +77,7 @@ export function BiTrend({
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          const point = {
-            row: biSummary([day]),
-            stale: [day.daily, day.revenue, day.events].some(
-              (p) => p.state === 'stale',
-            ),
-          };
+          const point = biTrendPoint(day);
           setDays((old) => ({ ...old, [date]: point }));
         }
       } catch {
@@ -90,7 +100,10 @@ export function BiTrend({
       date <= scope.end;
       date = shift(date, 1)
     ) {
-      const d = days[date];
+      const d =
+        scope.reuseDetail && date >= scope.start
+          ? detailPoints.get(date)
+          : days[date];
       points.push({
         date,
         row: d?.row ?? null,

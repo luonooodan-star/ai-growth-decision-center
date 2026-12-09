@@ -8,6 +8,60 @@ const saturated = (r: DorisQueryResult, limit = 1000) =>
   r.rows?.length === 1000 ||
   (r.rows?.length || 0) >= limit ||
   Number(r.row_count || 0) > (r.rows?.length || 0);
+type Source = (args: Query) => Promise<DorisQueryResult>;
+
+/** Scoped to one BI day. Pair only simultaneous cache misses with identical
+ * dimensions and filters. Each metric keeps its own totals check and cache key. */
+export function pairedD0Source(query: Source): Source {
+  const metrics = ['revenue', 'revenue_events'];
+  const waiting = new Map<
+    string,
+    { metric: string; result: Promise<DorisQueryResult | undefined> }
+  >();
+  let supported = true;
+  return async (args) => {
+    if (!supported) return query(args);
+    const filters = JSON.parse(String(args.filters_json)) as Query;
+    const metric = String(filters.metric_id);
+    if (!metrics.includes(metric)) return query(args);
+    const combined = {
+      ...args,
+      dimensions: [...(args.dimensions as string[]), 'metric_id'],
+      filters_json: JSON.stringify({ ...filters, metric_id: metrics }),
+    };
+    const key = JSON.stringify(combined);
+    let entry = waiting.get(key);
+    if (entry?.metric === metric) return query(args);
+    if (entry) {
+      waiting.delete(key);
+    } else {
+      const result = Promise.resolve().then(async () => {
+        // Only one part missed the cache, so read just that metric.
+        if (waiting.delete(key)) return undefined;
+        const response = await query(combined);
+        if (saturated(response, Number(args.limit))) return undefined;
+        if (
+          response.rows?.some((row) => !metrics.includes(String(row.metric_id)))
+        ) {
+          supported = false;
+          return undefined;
+        }
+        return response;
+      });
+      entry = { metric, result };
+      waiting.set(key, entry);
+    }
+    const response = await entry.result;
+    // Never treat a capped combined page as complete. Let each metric use
+    // its original source and normal bounded splitting, with no retry on timeout.
+    if (!response) return query(args);
+    const rows = (response.rows || [])
+      .filter((row) => row.metric_id === metric)
+      .map(({ metric_id: _id, ...row }) => row);
+    return { rows, row_count: rows.length };
+  };
+}
+
 /** Split by disjoint dimension manifests, never use an invented offset or publish a capped result. */
 export async function completeBiQuery(
   query: (args: Query) => Promise<DorisQueryResult>,
@@ -21,7 +75,9 @@ export async function completeBiQuery(
     (args.dataset === 'bi_ads.ads_paid_acquisition_daily' ||
       args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric') &&
     (args.dimensions as string[]).some((field) =>
-      ['creative_id', 'cohort_index'].includes(field),
+      ['campaign_id', 'adgroup_id', 'creative_id', 'cohort_index'].includes(
+        field,
+      ),
     )
       ? 4000
       : 1000;
@@ -46,7 +102,10 @@ export async function completeBiQuery(
       else active--;
     }
   };
-  const read = async (q: Query): Promise<DorisRow[]> => {
+  const read = async (
+    q: Query,
+    verifiedByCaller = false,
+  ): Promise<DorisRow[]> => {
     const result = await run(q, detailLimit);
     if (!saturated(result, detailLimit)) return result.rows || [];
     const filters = JSON.parse(String(q.filters_json || '{}')) as Record<
@@ -67,8 +126,12 @@ export async function completeBiQuery(
     );
     if (arrayField) {
       const values = [...new Set(filters[arrayField] as unknown[])];
-      const total = await run({ ...q, dimensions: [] });
-      if (saturated(total) || (total.rows?.length || 0) > 1)
+      // The root and manifest children already have a control total. Only
+      // nested IN splits need another read for their own reconciliation.
+      const total = verifiedByCaller
+        ? undefined
+        : await run({ ...q, dimensions: [] });
+      if (total && (saturated(total) || (total.rows?.length || 0) > 1))
         throw new Error('无法确认分片汇总口径');
       const midpoint = Math.ceil(values.length / 2);
       const pieces = await Promise.allSettled(
@@ -84,6 +147,7 @@ export async function completeBiQuery(
       const rows = pieces.flatMap((p) =>
         p.status === 'fulfilled' ? p.value : [],
       );
+      if (!total) return rows;
       if (total.rows?.[0])
         reconcile(rows, total.rows[0], q.metrics as string[]);
       else if (rows.length) throw new Error('分片明细与汇总不一致');
@@ -121,22 +185,53 @@ export async function completeBiQuery(
     }
     if (selected) {
       const { field, groups } = selected;
-      const results: DorisRow[][] = new Array(groups.length);
+      // Large paid reports can contain hundreds of campaigns. Use disjoint
+      // IN lists, then check every campaign against its own manifest total.
+      const batchSize =
+        field === 'campaign_id' && groups.length > 8 && detailLimit === 4000
+          ? 24
+          : 1;
+      const batches: DorisRow[][] = [];
+      for (let i = 0; i < groups.length; i += batchSize)
+        batches.push(groups.slice(i, i + batchSize));
+      const results: DorisRow[][] = new Array(batches.length);
       let cursor = 0;
       let failed = false;
       const worker = async () => {
-        while (!failed && cursor < groups.length) {
+        while (!failed && cursor < batches.length) {
           const index = cursor++;
-          const group = groups[index];
+          const batch = batches[index];
+          const ids = batch.map((group) => group[field]);
           try {
-            const part = await read({
-              ...q,
-              filters_json: JSON.stringify({
-                ...filters,
-                [field]: group[field],
-              }),
-            });
-            reconcile(part, group, q.metrics as string[]);
+            const part = await read(
+              {
+                ...q,
+                filters_json: JSON.stringify({
+                  ...filters,
+                  [field]: ids.length === 1 ? ids[0] : ids,
+                }),
+              },
+              true,
+            );
+            if (batch.length === 1)
+              reconcile(part, batch[0], q.metrics as string[]);
+            else {
+              const buckets = new Map(
+                ids.map((id) => [String(id), [] as DorisRow[]]),
+              );
+              if (buckets.size !== ids.length)
+                throw new Error('广告系列清单重复');
+              for (const row of part) {
+                const bucket = buckets.get(String(row[field]));
+                if (!bucket) throw new Error('广告系列超出分片范围');
+                bucket.push(row);
+              }
+              for (const group of batch) {
+                const rows = buckets.get(String(group[field]))!;
+                if (!rows.length) throw new Error('广告系列分片缺失');
+                reconcile(rows, group, q.metrics as string[]);
+              }
+            }
             results[index] = part;
           } catch (error) {
             failed = true;
@@ -157,7 +252,7 @@ export async function completeBiQuery(
   const before = await run({ ...args, dimensions: [] });
   if (saturated(before) || (before.rows?.length || 0) > 1)
     throw new Error('无法确认汇总口径');
-  const rows = await read(args);
+  const rows = await read(args, true);
   if (before.rows?.[0])
     reconcile(rows, before.rows[0], args.metrics as string[]);
   else if (rows.length) throw new Error('明细与汇总行数不一致，请重试');
