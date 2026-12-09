@@ -4,14 +4,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SearchableFilter as FilterSelect } from './SearchableFilter';
 import { useAccountNames } from './useAccountNames';
-import {
-  getBiChannelSpend,
-  getBiProductOptions,
-  getBiStandards,
-} from '@/api/paid-growth';
+import { getBiChannelSpend, getBiProductOptions } from '@/api/paid-growth';
 import type { BiPart, BiProduct } from '@shared/paid-growth.interface';
 import { biPartChannelSpend } from '@shared/bi-summary';
-import type { MetricStandardProduct } from '@shared/metric-signals';
+import { useBiStandards } from './BiStandards';
 import {
   adjustmentAccounts,
   adjustmentMatches,
@@ -41,7 +37,7 @@ const formatTime = (stamp: string | number) =>
 export default function AdAdjustmentPage() {
   const draftState = useAdjustmentDrafts();
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const [standards, setStandards] = useState<MetricStandardProduct[]>([]);
+  const { standards, standardsNotice, refreshStandards } = useBiStandards(true);
   const [setupError, setSetupError] = useState('');
   const [channelSpend, setChannelSpend] = useState<{
     appId: string;
@@ -77,27 +73,16 @@ export default function AdAdjustmentPage() {
   useEffect(() => {
     let live = true;
     setSetupError('');
-    const failed = (label: string, e: unknown) => {
-      if (live)
-        setSetupError((previous) =>
-          [
-            previous,
-            `${label}读取失败：${e instanceof Error ? e.message : '请重试'}`,
-          ]
-            .filter(Boolean)
-            .join('；'),
-        );
-    };
     void getBiProductOptions()
       .then((p) => {
         if (live) setProducts(p);
       })
-      .catch((e) => failed('筛选项', e));
-    void getBiStandards()
-      .then((s) => {
-        if (live) setStandards(s);
-      })
-      .catch((e) => failed('指标标准', e));
+      .catch((e) => {
+        if (live)
+          setSetupError(
+            `筛选项读取失败：${e instanceof Error ? e.message : '请重试'}`,
+          );
+      });
     return () => {
       live = false;
     };
@@ -224,7 +209,7 @@ export default function AdAdjustmentPage() {
   const hiddenCount = tree.length - visible.length;
   const nodes = useMemo(
     () =>
-      status === 'all'
+      status === 'all' || !standards.length
         ? visible
         : visible.filter(
             (n) => adjustmentSignal(n, today, standards).state === status,
@@ -385,6 +370,7 @@ export default function AdAdjustmentPage() {
           variant="outline"
           disabled={loading || checkingAccounts || !appId || !media}
           onClick={() => {
+            void refreshStandards();
             void refresh();
             void loadChannelSpend();
           }}
@@ -400,6 +386,7 @@ export default function AdAdjustmentPage() {
           请先选择一个产品和渠道，再点击“抓取数据”。
         </p>
       )}
+      {standardsNotice}
       {setupError && (
         <Button
           variant="outline"
@@ -553,7 +540,12 @@ export default function AdAdjustmentPage() {
               <Button
                 key={key}
                 size="sm"
-                variant={status === key ? 'default' : 'ghost'}
+                disabled={!standards.length && key !== 'all'}
+                variant={
+                  (standards.length ? status : 'all') === key
+                    ? 'default'
+                    : 'ghost'
+                }
                 onClick={() => setStatus(key)}
               >
                 {label}

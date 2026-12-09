@@ -377,7 +377,7 @@ export class PaidGrowthService {
 
   /** Dropdown metadata is local/cached; opening the page never starts Doris work. */
   async productOptions(): Promise<BiProduct[]> {
-    const catalog = this.database.listProducts();
+    const catalog = this.database.listMetricStandards();
     const result = new Map<string, BiProduct>();
     for (const product of catalog) {
       if (!product.dorisAppId) continue;

@@ -27,10 +27,8 @@ import {
   shanghaiCalendarToday,
   type PaidGrowthPreset,
 } from '@shared/paid-growth-dates';
-import {
-  biMetricSignal,
-  type MetricStandardProduct,
-} from '@shared/metric-signals';
+import { biMetricSignal } from '@shared/metric-signals';
+import { useBiStandards } from './BiStandards';
 import {
   BI_LEVELS,
   type BiDay,
@@ -233,26 +231,11 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const [expectedDates, setExpectedDates] = useState<string[]>([]);
   const [params, setParams] = useSearchParams();
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const [standards, setStandards] = useState<MetricStandardProduct[]>([]);
+  const { standards, standardsNotice, refreshStandards } = useBiStandards(
+    active && !designer,
+  );
   const [badOnly, setBadOnly] = useState(false);
   const [badFirst, setBadFirst] = useState(true);
-  const refreshStandards = () =>
-    axios
-      .get<MetricStandardProduct[]>('/api/growth-decision/bi/standards')
-      .then((r) => setStandards(r.data))
-      .catch((e) => {
-        setStandards([]);
-        setError(`指标标准读取失败：${errorText(e)}`);
-      });
-  useEffect(() => {
-    if (designer || !active) return;
-    void refreshStandards();
-    const refresh = () => {
-      void refreshStandards();
-    };
-    window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
-  }, [active, designer]);
   const [appId, setAppId] = useState(params.get('appId') || '');
   const [media, setMedia] = useState(params.get('media') || '');
   const [start, setStart] = useState(shanghaiCalendarToday);
@@ -332,7 +315,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       setError('请选择 1～31 天；大范围请分月查询。');
       return;
     }
-    if (!designer) void refreshStandards();
+    void refreshStandards(refresh);
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
@@ -566,7 +549,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     () =>
       rows
         .filter((r) => !noSpend(r))
-        .filter((r) => !badOnly || badRows.has(r))
+        .filter((r) => !badOnly || !standards.length || badRows.has(r))
         .filter((row) => {
           if (!reportLevels.includes('campaigns') || !metaFilter) return true;
           const values =
@@ -596,6 +579,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       metaFilter,
       campaignMeta,
       badOnly,
+      standards.length,
       badFirst,
       badRows,
     ],
@@ -691,6 +675,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                     void syncBiProducts()
                       .then((p) => {
                         setProducts(p);
+                        void refreshStandards(true);
                         setNotice(
                           '产品已同步。新产品共用完整决策功能，请先配置各自指标标准。',
                         );
@@ -714,6 +699,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           {error}
         </div>
       )}
+      {standardsNotice}
       {notice && (
         <div
           role="status"
@@ -1072,7 +1058,8 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               不达标优先
             </Button>
             <Button
-              variant={badOnly ? 'default' : 'outline'}
+              disabled={!standards.length}
+              variant={badOnly && standards.length ? 'default' : 'outline'}
               size="sm"
               onClick={() => {
                 setBadOnly(!badOnly);

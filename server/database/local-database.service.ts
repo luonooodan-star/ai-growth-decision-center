@@ -9,6 +9,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BiCacheStore } from './bi-cache-store';
 import type { BiPart } from '@shared/paid-growth.interface';
+import type { MetricStandardProduct } from '@shared/metric-signals';
 import type { OperationObservation } from '@shared/meta-operations';
 import { adjustmentOperations } from '../modules/growth-decision/adjustment-operations';
 
@@ -296,6 +297,40 @@ export class LocalDatabaseService implements OnModuleDestroy {
       .prepare('SELECT payload FROM growth_meta_entity')
       .all()
       .map((row) => this.parsePayload<MetaAdEntity>(row.payload));
+  }
+
+  /** Read the BI catalog without hydrating accounts, knowledge or campaign
+   * rules, or inserting shared products into the user's database on a GET. */
+  listMetricStandards(): MetricStandardProduct[] {
+    const catalog = new Map<string, MetricStandardProduct>();
+    const read = (db: DatabaseSync) => {
+      const rows = db
+        .prepare(
+          `
+        SELECT id, name, json_extract(payload, '$.channel', '$.dorisAppId', '$.metrics') AS fields
+        FROM growth_product ORDER BY updated_at DESC
+      `,
+        )
+        .all();
+      for (const row of rows) {
+        const id = String(row.id);
+        // Shared standards take precedence over older personal copies.
+        if (catalog.has(id)) continue;
+        const [channel, appId, metrics] = this.parsePayload<
+          [string, number | null, GrowthMetricDefinition[] | null]
+        >(row.fields);
+        catalog.set(id, {
+          id,
+          name: String(row.name),
+          channel,
+          dorisAppId: appId ?? undefined,
+          metrics: this.normalizeMetrics(metrics || []),
+        });
+      }
+    };
+    read(this.systemDatabase);
+    if (personalDataIdentity.getStore()) read(this.database);
+    return [...catalog.values()];
   }
 
   listProducts(): GrowthProduct[] {
@@ -1090,9 +1125,6 @@ export class LocalDatabaseService implements OnModuleDestroy {
   }
 
   private normalizeProduct(product: GrowthProduct): GrowthProduct {
-    const savedMetrics = new Map(
-      (product.metrics || []).map((metric) => [metric.key, metric]),
-    );
     return {
       ...product,
       analysisMode: product.analysisMode || 'product_skill',
@@ -1108,25 +1140,32 @@ export class LocalDatabaseService implements OnModuleDestroy {
           updatedAt: product.lastSyncAt || '1970-01-01T00:00:00.000Z',
           source: 'legacy_config',
         })),
-      metrics: DEFAULT_GROWTH_METRICS.map((definition) => {
-        const saved = savedMetrics.get(definition.key);
-        const legacyThreshold = saved?.anomalyThreshold;
-        const lowerBound =
-          saved?.lowerBound ??
-          (saved?.direction === 'higher' ? legacyThreshold : undefined);
-        const upperBound =
-          saved?.upperBound ??
-          (saved?.direction === 'lower' ? legacyThreshold : undefined);
-        return {
-          ...definition,
-          standardValue: saved?.standardValue,
-          lowerBound,
-          upperBound,
-          updatedAt: saved?.updatedAt,
-          updatedBy: saved?.updatedBy,
-        };
-      }),
+      metrics: this.normalizeMetrics(product.metrics || []),
     };
+  }
+
+  private normalizeMetrics(
+    metrics: GrowthMetricDefinition[],
+  ): GrowthMetricDefinition[] {
+    const savedMetrics = new Map(metrics.map((metric) => [metric.key, metric]));
+    return DEFAULT_GROWTH_METRICS.map((definition) => {
+      const saved = savedMetrics.get(definition.key);
+      const legacyThreshold = saved?.anomalyThreshold;
+      const lowerBound =
+        saved?.lowerBound ??
+        (saved?.direction === 'higher' ? legacyThreshold : undefined);
+      const upperBound =
+        saved?.upperBound ??
+        (saved?.direction === 'lower' ? legacyThreshold : undefined);
+      return {
+        ...definition,
+        standardValue: saved?.standardValue,
+        lowerBound,
+        upperBound,
+        updatedAt: saved?.updatedAt,
+        updatedBy: saved?.updatedBy,
+      };
+    });
   }
 }
 

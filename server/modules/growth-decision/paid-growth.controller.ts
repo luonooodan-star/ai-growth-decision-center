@@ -16,15 +16,7 @@ export class PaidGrowthController {
     private readonly adjustment: AdAdjustmentService,
   ) {}
   @Get('standards') standards(): MetricStandardProduct[] {
-    return this.db
-      .listProducts()
-      .map(({ id, name, channel, dorisAppId, metrics }) => ({
-        id,
-        name,
-        channel,
-        dorisAppId,
-        metrics,
-      }));
+    return this.db.listMetricStandards();
   }
   @Get('day') day(
     @Query() query: BiQuery,

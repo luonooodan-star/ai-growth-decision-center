@@ -168,6 +168,57 @@ describe('personal Doris authorization and data isolation', () => {
       runPersonalData('new-user', () => db.listProducts()[0].thresholds),
     ).toEqual({ goal: 110 });
   });
+  test('BI standards use a read-only catalog, prefer shared edits and preserve personal-only legacy products', () => {
+    const product = db.listProducts()[0];
+    const updated = {
+      ...product,
+      metrics: product.metrics.map((metric) => ({
+        ...metric,
+        standardValue: 0.2,
+      })),
+    };
+    db.saveProduct(updated);
+    const personal = () =>
+      (db as unknown as { database: import('node:sqlite').DatabaseSync })
+        .database;
+    runPersonalData('fjx', () => {
+      const count = () =>
+        personal().prepare('SELECT count(*) AS n FROM growth_product').get()?.n;
+      expect(count()).toBe(0);
+      expect(db.listMetricStandards()[0].metrics).toEqual(updated.metrics);
+      expect(count()).toBe(0);
+      for (const id of [product.id, 'old-personal']) {
+        const own = { ...product, id, accountIds: ['private-account'] };
+        personal()
+          .prepare(
+            'INSERT INTO growth_product(id,name,updated_at,payload) VALUES (?,?,?,?)',
+          )
+          .run(id, own.name, new Date().toISOString(), JSON.stringify(own));
+      }
+      const standards = db.listMetricStandards();
+      expect(standards.map((s) => s.id)).toEqual([product.id, 'old-personal']);
+      expect(standards[0].metrics).toEqual(updated.metrics);
+      expect(JSON.stringify(standards)).not.toContain('private-account');
+      expect(standards).toEqual(
+        db
+          .listProducts()
+          .map(({ id, name, channel, dorisAppId, metrics }) => ({
+            id,
+            name,
+            channel,
+            dorisAppId,
+            metrics,
+          })),
+      );
+    });
+    db.saveProduct(product);
+    expect(
+      runPersonalData('jsa', () => db.listMetricStandards()).map((s) => s.id),
+    ).toEqual([product.id]);
+    expect(
+      runPersonalData('fjx', () => db.listMetricStandards())[0].metrics,
+    ).toEqual(product.metrics);
+  });
   test('rotating credentials changes namespace and invalidates old in-flight credential access', () => {
     savePersonalDoris('fjx', 'fixture-old-key');
     runPersonalData('fjx', () => {
