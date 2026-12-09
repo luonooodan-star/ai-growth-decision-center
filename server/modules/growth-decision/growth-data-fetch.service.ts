@@ -40,6 +40,11 @@ import { MetaOperationsService } from './meta-operations.service';
 import { buildCampaignSnapshots } from './campaign-snapshots';
 import { campaignFetchQuality } from './campaign-fetch-quality';
 import { DorisCompleteReader } from './doris-complete-reader';
+import {
+  queryRejection,
+  retryWithNewSession,
+  toolFailure,
+} from './doris-query-failure';
 import { DorisQueryGate, dorisWorkPriority } from './doris-query-gate';
 import { campaignMetric } from './campaign-decision-engine';
 import {
@@ -2429,14 +2434,80 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     if (existing) return existing;
     if (this.metricPending.size >= 128)
       throw new Error('Doris 在途查询达到上限，请稍后重试');
-    const task = this.executeQueryMetric(argumentsValue).finally(() => {
+    const task = this.readMetricWithRecovery(argumentsValue).finally(() => {
       if (this.metricPending.get(key) === task) this.metricPending.delete(key);
     });
     this.metricPending.set(key, task);
     return task;
   }
+  private async readMetricWithRecovery(
+    args: Record<string, unknown>,
+  ): Promise<DorisQueryResult> {
+    try {
+      return await this.executeQueryMetric(args);
+    } catch (error) {
+      // For a single date, a date group is equivalent to the ungrouped total.
+      const dateField =
+        args.dataset === 'bi_ads.ads_paid_acquisition_daily'
+          ? 'report_date'
+          : args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric'
+            ? 'install_date'
+            : undefined;
+      const summary = Array.isArray(args.dimensions) && !args.dimensions.length;
+      const groupedDate =
+        summary && args.start_date && args.start_date === args.end_date
+          ? dateField
+          : undefined;
+      const rejectedDimensions =
+        groupedDate &&
+        error instanceof Error &&
+        /dimension|维度/i.test(error.message) &&
+        queryRejection(error);
+      if (!rejectedDimensions && !retryWithNewSession(error)) throw error;
+
+      // Large pages and combined filters have a more specific fallback in BI.
+      if (Number(args.limit) > 1000) throw error;
+      if (typeof args.filters_json === 'string' && args.filters_json) {
+        const filters = JSON.parse(args.filters_json);
+        if (
+          Array.isArray(filters?.metric_id) ||
+          Array.isArray(filters?.campaign_id)
+        )
+          throw error;
+      }
+      const retry = groupedDate ? { ...args, dimensions: [groupedDate] } : args;
+      const result = await this.executeQueryMetric(retry, true).catch(
+        (failure: unknown) => {
+          if (!(failure instanceof Error) || !toolFailure.test(failure.message))
+            throw failure;
+          const stage = summary ? '汇总' : '明细';
+          const source =
+            dateField === 'report_date'
+              ? '投放'
+              : dateField
+                ? '同期群'
+                : '数据';
+          const message = 'Doris ' + source + stage + '查询在新会话中仍失败';
+          this.logger.warn(
+            [message, args.dataset, args.start_date]
+              .filter(Boolean)
+              .join(' · '),
+          );
+          throw new Error(message + ' · ' + failure.message);
+        },
+      );
+      if (
+        groupedDate &&
+        result.rows?.some((row) => row[groupedDate] !== args.start_date)
+      )
+        throw new Error('Doris 汇总日期与查询日期不一致，请重试');
+      return result;
+    }
+  }
+
   private async executeQueryMetric(
     argumentsValue: Record<string, unknown>,
+    freshSession = false,
   ): Promise<DorisQueryResult> {
     const queuedAt = Date.now();
     let startedAt: number | undefined;
@@ -2445,7 +2516,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       .run(
         () => {
           startedAt = Date.now();
-          return this.callMcpTool('query_metric', argumentsValue);
+          return this.callMcpTool('query_metric', argumentsValue, freshSession);
         },
         personalScopeKey(),
         background,
@@ -2555,6 +2626,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
   private async callMcpTool(
     name: string,
     argumentsValue: Record<string, unknown>,
+    freshSession = false,
   ): Promise<any> {
     const token =
       readPersonalDorisToken() ||
@@ -2571,7 +2643,9 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     const now = Date.now();
     while (this.idleSessions.length && this.idleSessions[0].expires <= now)
       this.idleSessions.shift();
-    const index = this.idleSessions.findIndex((s) => s.scope === scope);
+    const index = freshSession
+      ? -1
+      : this.idleSessions.findIndex((s) => s.scope === scope);
     const reused =
       index >= 0 ? this.idleSessions.splice(index, 1)[0] : undefined;
     let session = reused ?? (await this.openMcpSession(token, scope));
@@ -2587,7 +2661,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
         session.id,
       );
     const response = await call().catch(async (error: unknown) => {
-      // An expired server session (HTTP 404) rejected this read before execution.
+      // The server rejected the expired session before executing this read.
       // Do not replay slow queries, permission failures or arbitrary tool calls.
       if (
         !reused ||
@@ -2655,7 +2729,12 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       signal: AbortSignal.timeout(45_000),
     });
     const raw = await response.text();
-    if (sessionId && response.status === 404)
+    if (
+      sessionId &&
+      (response.status === 404 ||
+        (response.status === 400 &&
+          /invalid session|session (?:id )?(?:expired|not found)/i.test(raw)))
+    )
       throw new ExpiredMcpSession('Doris MCP 会话已失效，请重新查询');
     if (!response.ok)
       throw new Error(

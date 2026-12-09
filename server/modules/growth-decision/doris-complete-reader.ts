@@ -123,7 +123,7 @@ export class DorisCompleteReader {
       const message = error instanceof Error ? error.message : String(error);
       if (
         !/metric|dimension|column|field|指标|维度|字段|not allowed|not supported|unknown/i.test(
-          message,
+          message.replace(/query_metric/gi, ''),
         )
       )
         throw error;

@@ -35,6 +35,10 @@ function fixture() {
       ? filters.metric_id
       : [filters.metric_id];
     if (mode === 'timeout') throw new Error('Doris timeout');
+    if (mode === 'refused' && grouped)
+      throw new Error('Error executing tool query_metric');
+    if (mode === 'denied')
+      throw new Error("Error executing tool 'query_metric': permission denied");
     if (detail && mode === 'cap' && grouped)
       return { rows: [], truncated: true };
     return {
@@ -91,6 +95,66 @@ test('a single cache miss reads only the missing metric', async () => {
     expect(JSON.parse(String(args.filters_json)).metric_id).toBe(
       'revenue_events',
     );
+});
+test('a rejected combined query switches both D0 metrics to scalar reads for this day', async () => {
+  const { service, setMode, queryMetric } = fixture();
+  setMode('refused');
+  const day = await service.day(request);
+  expect(day.revenue.state).toBe('fresh');
+  expect(day.events.state).toBe('fresh');
+  expect(biTrendPoint(day).row).toMatchObject({
+    revenue: 25,
+    events: 5,
+    spend: 100,
+  });
+  const grouped = queryMetric.mock.calls.filter(([q]) =>
+    Array.isArray(JSON.parse(String(q.filters_json)).metric_id),
+  );
+  expect(grouped).toHaveLength(1);
+  expect(queryMetric).toHaveBeenCalledTimes(7);
+});
+
+test('tool permission errors keep the previous verified data without splitting or retrying', async () => {
+  const { service, setMode, queryMetric } = fixture();
+  const old = await service.day(request);
+  queryMetric.mockClear();
+  setMode('denied');
+  const day = await service.day({ ...request, refresh: '1' });
+  expect(queryMetric).toHaveBeenCalledTimes(3);
+  expect(day.revenue).toMatchObject({
+    state: 'stale',
+    rows: old.revenue.rows,
+    updatedAt: old.revenue.updatedAt,
+  });
+  expect(day.events.message).toContain('permission denied');
+});
+
+test('rejected wide detail pages use the legacy limit, split capped results and reconcile', async () => {
+  const query = jest.fn(async (q: Record<string, unknown>) => {
+    if (q.limit === 4000) throw new Error('Error executing tool query_metric');
+    const dims = q.dimensions as string[];
+    if (!dims.length) return { rows: [{ spend: 1100 }] };
+    if (dims.length === 1)
+      return {
+        rows: ['a', 'b'].map((campaign_id) => ({ campaign_id, spend: 550 })),
+      };
+    const { campaign_id } = JSON.parse(String(q.filters_json));
+    return {
+      rows: Array.from({ length: campaign_id ? 550 : 1000 }, (_, i) => ({
+        campaign_id,
+        creative_id: String(i),
+        spend: 1,
+      })),
+    };
+  });
+  const rows = await completeBiQuery(query, {
+    dataset: 'bi_ads.ads_paid_acquisition_daily',
+    dimensions: ['campaign_id', 'creative_id'],
+    metrics: ['spend'],
+    filters_json: '{}',
+  });
+  expect(rows).toHaveLength(1100);
+  expect(query.mock.calls.filter(([q]) => q.limit === 4000)).toHaveLength(1);
 });
 test('a capped combined result falls back to verified individual reads', async () => {
   const { service, queryMetric, setMode } = fixture();
@@ -158,6 +222,7 @@ describe('MCP session reuse', () => {
       .mockReturnValue('test-only');
     let opened = 0,
       failure = 0;
+    const replies: unknown[] = [];
     const calls: [string, number][] = [];
     const transport = jest
       .spyOn(global, 'fetch')
@@ -172,6 +237,7 @@ describe('MCP session reuse', () => {
         if (body.method === 'notifications/initialized')
           return new Response(null, { status: 202 });
         calls.push([session, body.id]);
+        if (replies.length) return Response.json(replies.shift());
         if (failure) {
           const status = failure;
           failure = 0;
@@ -189,6 +255,8 @@ describe('MCP session reuse', () => {
       auth,
       read,
       calls,
+      service,
+      replies,
       transport,
       fail: (status: number) => {
         failure = status;
@@ -231,6 +299,86 @@ describe('MCP session reuse', () => {
       ['s2', 3],
     ]);
   });
+  test('a masked tool error gets a single fresh session and a verified same-day aggregate', async () => {
+    const { read, calls, service, replies, transport } = setup();
+    await read();
+    const args = {
+      dataset: 'bi_ads.ads_paid_acquisition_daily',
+      dimensions: [],
+      metrics: ['spend'],
+      start_date: request.date,
+      end_date: request.date,
+      filters_json: '{"app_id":3}',
+    };
+    const error = {
+      result: {
+        isError: true,
+        content: [{ type: 'text', text: 'Error executing tool query_metric' }],
+      },
+    };
+    replies.push(error, {
+      result: {
+        structuredContent: { rows: [{ report_date: request.date, spend: 50 }] },
+      },
+    });
+    const query = () =>
+      personalDataIdentity.run({ username: 'a', revision: '1' }, () =>
+        service.queryMetric(args),
+      );
+    const [a, b] = await Promise.all([query(), query()]);
+    expect(a).toEqual(b);
+    expect(a.rows?.[0].spend).toBe(50);
+    expect(calls).toEqual([
+      ['s1', 2],
+      ['s1', 3],
+      ['s2', 2],
+    ]);
+    const last = transport.mock.calls.at(-1)![1]!;
+    expect(JSON.parse(String(last.body)).params.arguments).toEqual({
+      ...args,
+      dimensions: ['report_date'],
+      limit: 1000,
+    });
+    replies.push(error, {
+      result: {
+        structuredContent: { rows: [{ report_date: '2026-11-20', spend: 50 }] },
+      },
+    });
+    await expect(query()).rejects.toThrow('汇总日期');
+  });
+
+  test('persistent RPC errors stop after one recovery attempt, and return the stage', async () => {
+    const { calls, read, replies } = setup();
+    const failure = {
+      error: { message: "Error executing tool 'query_metric'" },
+    };
+    replies.push(failure, failure);
+    await expect(read()).rejects.toThrow('新会话中仍失败');
+    expect(calls).toEqual([
+      ['s1', 2],
+      ['s2', 2],
+    ]);
+  });
+
+  test.each(['permission denied', 'query timeout', 'rate limit reached'])(
+    'tool error with %s is never replayed',
+    async (reason) => {
+      const { read, replies, calls } = setup();
+      replies.push({
+        result: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Error executing tool query_metric: ' + reason,
+            },
+          ],
+        },
+      });
+      await expect(read()).rejects.toThrow(reason);
+      expect(calls).toHaveLength(1);
+    },
+  );
   test('simultaneous queries never use the same session', async () => {
     const { read, calls } = setup();
     await read();
@@ -239,6 +387,33 @@ describe('MCP session reuse', () => {
   });
 });
 
+test('a gateway rejecting campaign lists reads disjoint single IDs and verifies every manifest total', async () => {
+  const groups = Array.from({ length: 9 }, (_, i) => ({
+    campaign_id: String(i),
+    spend: 1,
+  }));
+  const query = jest.fn(async (q: Record<string, unknown>) => {
+    const dimensions = q.dimensions as string[];
+    if (!dimensions.length) return { rows: [{ spend: 9 }] };
+    if (dimensions.length === 1)
+      return dimensions[0] === 'campaign_id'
+        ? { rows: groups }
+        : { rows: [], truncated: true };
+    const id = JSON.parse(String(q.filters_json)).campaign_id;
+    if (!id) return { rows: [], truncated: true };
+    if (Array.isArray(id)) throw new Error('Error executing tool query_metric');
+    return { rows: [{ campaign_id: id, creative_id: 'a', spend: 1 }] };
+  });
+  const rows = await completeBiQuery(query, {
+    dataset: 'bi_ads.ads_paid_acquisition_daily',
+    dimensions: ['campaign_id', 'creative_id'],
+    metrics: ['spend'],
+    filters_json: '{}',
+  });
+  expect(rows.map((row) => row.campaign_id)).toEqual(
+    groups.map((group) => group.campaign_id),
+  );
+});
 test('large paid slices batch campaign IDs but reject even offsetting campaign errors', async () => {
   const groups = Array.from({ length: 96 }, (_, i) => ({
     campaign_id: String(i),

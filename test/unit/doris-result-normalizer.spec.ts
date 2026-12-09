@@ -100,6 +100,22 @@ Query completed.
     expect(result.rows?.[0]?.campaign_id).toBe('campaign-1');
   });
 
+  it.each([
+    'Error executing tool query_metric: invalid fields ["metric_id"]',
+    { result: 'Error executing tool query_metric' },
+    { error: { message: 'Error executing tool query_metric' }, rows: [] },
+    {
+      result: JSON.stringify({
+        success: false,
+        message: 'Error executing tool query_metric',
+      }),
+    },
+  ])('never publishes a masked tool error as empty rows: %p', (value) => {
+    expect(() => normalizeDorisQueryResult(value)).toThrow(
+      'Error executing tool',
+    );
+  });
+
   it('preserves the Doris text error for troubleshooting', () => {
     expect(() =>
       normalizeDorisQueryResult('Unknown metric: placement'),

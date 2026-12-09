@@ -1,3 +1,5 @@
+import { toolFailure } from './doris-query-failure';
+
 type DorisRow = Record<string, unknown>;
 
 interface DorisQueryResult {
@@ -63,14 +65,25 @@ const findRows = (value: unknown, depth = 0): DorisRow[] | undefined => {
   const directRows: DorisRow[] | undefined = rowsFrom(value);
   if (directRows) return directRows;
   if (typeof value === 'string') {
+    let nested: unknown;
     try {
-      return findRows(parseJsonText(value), depth + 1);
-    } catch {
+      nested = parseJsonText(value);
+    } catch (error) {
+      if (toolFailure.test(value)) throw error;
       return undefined;
     }
+    return findRows(nested, depth + 1);
   }
   const object: DorisRow | undefined = asObject(value);
   if (!object) return undefined;
+  if (object.error || object.isError === true || object.success === false) {
+    const reason =
+      asObject(object.error)?.message ?? object.message ?? object.error;
+    throw new Error(
+      'Doris MCP 查询失败：' +
+        (typeof reason === 'string' ? reason.slice(0, 500) : '上游返回错误'),
+    );
+  }
   for (const key of ['rows', 'data', 'records', 'items']) {
     const rows: DorisRow[] | undefined = rowsFrom(object[key]);
     if (rows) return rows;
@@ -176,6 +189,10 @@ const parseTabbedTable = (text: string): DorisQueryResult | undefined => {
 
 const parseJsonText = (text: string): unknown => {
   const trimmed: string = text.trim();
+  // A tool error may contain JSON or a list of invalid fields. Do not parse
+  // those fragments as a successful empty report.
+  if (toolFailure.exec(trimmed)?.index === 0)
+    throw new Error('Doris MCP 查询失败：' + trimmed.slice(0, 500));
   try {
     return JSON.parse(trimmed);
   } catch {

@@ -1,4 +1,5 @@
 import type { DorisQueryResult, DorisRow } from './doris-result-normalizer';
+import { queryRejection } from './doris-query-failure';
 
 type Query = Record<string, unknown>;
 // Wider detail pages avoid a tree of extra queries for high-cardinality ad data.
@@ -38,7 +39,13 @@ export function pairedD0Source(query: Source): Source {
       const result = Promise.resolve().then(async () => {
         // Only one part missed the cache, so read just that metric.
         if (waiting.delete(key)) return undefined;
-        const response = await query(combined);
+        const response = await query(combined).catch((error: unknown) => {
+          if (!queryRejection(error)) throw error;
+          // Both callers resume their own scalar request, with separate checks.
+          supported = false;
+          return undefined;
+        });
+        if (!response) return undefined;
         if (saturated(response, Number(args.limit))) return undefined;
         if (
           response.rows?.some((row) => !metrics.includes(String(row.metric_id)))
@@ -71,7 +78,7 @@ export async function completeBiQuery(
   let active = 0;
   const waiting: Array<() => void> = [];
   const deadline = Date.now() + 120000;
-  const detailLimit =
+  let detailLimit =
     (args.dataset === 'bi_ads.ads_paid_acquisition_daily' ||
       args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric') &&
     (args.dimensions as string[]).some((field) =>
@@ -106,8 +113,18 @@ export async function completeBiQuery(
     q: Query,
     verifiedByCaller = false,
   ): Promise<DorisRow[]> => {
-    const result = await run(q, detailLimit);
-    if (!saturated(result, detailLimit)) return result.rows || [];
+    let requestedLimit = detailLimit;
+    let result: DorisQueryResult;
+    try {
+      result = await run(q, requestedLimit);
+    } catch (error) {
+      if (requestedLimit !== 4000 || !queryRejection(error)) throw error;
+      // Older gateways can reject the larger limit instead of capping it.
+      detailLimit = 1000;
+      requestedLimit = detailLimit;
+      result = await run(q, requestedLimit);
+    }
+    if (!saturated(result, requestedLimit)) return result.rows || [];
     const filters = JSON.parse(String(q.filters_json || '{}')) as Record<
       string,
       unknown
@@ -197,10 +214,15 @@ export async function completeBiQuery(
       const results: DorisRow[][] = new Array(batches.length);
       let cursor = 0;
       let failed = false;
+      let singleCampaignsOnly = false;
       const worker = async () => {
         while (!failed && cursor < batches.length) {
           const index = cursor++;
           const batch = batches[index];
+          if (singleCampaignsOnly && batch.length > 1) {
+            batches.push(...batch.map((group) => [group]));
+            continue;
+          }
           const ids = batch.map((group) => group[field]);
           try {
             const part = await read(
@@ -234,6 +256,12 @@ export async function completeBiQuery(
             }
             results[index] = part;
           } catch (error) {
+            if (batch.length > 1 && queryRejection(error)) {
+              // Keep the same two workers, budget and per-campaign totals.
+              singleCampaignsOnly = true;
+              batches.push(...batch.map((group) => [group]));
+              continue;
+            }
             failed = true;
             throw error;
           }
