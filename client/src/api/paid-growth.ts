@@ -1,5 +1,7 @@
 import type { BuyerChannelOption } from '@shared/buyer-channel-options';
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
+import type { RoasReport } from '@shared/roas-report';
+import type { CreativeAnalysisQuery } from '@shared/creative-analysis.interface';
 import type {
   BiDay,
   BiPart,
@@ -25,29 +27,78 @@ export const getBiStandards = async (): Promise<MetricStandardProduct[]> =>
       '/api/growth-decision/bi/standards',
     )
   ).data;
-export const getBiDay = async (
+type PendingReport = { pendingReportId: string; progress: string };
+async function readReport<T extends object>(
+  request: AxiosRequestConfig,
+  onProgress?: (message: string) => void,
+): Promise<T> {
+  let ticket = 'start';
+  let retries = 0;
+  while (true) {
+    try {
+      const { data } = await axios.request<T | PendingReport>({
+        ...request,
+        headers: { 'X-Report-Wait': ticket },
+        timeout: 45000,
+      });
+      if (!('pendingReportId' in data)) return data;
+      ticket = data.pendingReportId;
+      retries = 0;
+      onProgress?.(data.progress);
+    } catch (error) {
+      if (request.signal?.aborted || !axios.isAxiosError(error)) throw error;
+      const transient =
+        !error.response || [502, 503, 504].includes(error.response.status);
+      if (!transient) throw error;
+      // Only retry a known job. A lost poll must never start a second refresh.
+      if (ticket === 'start' || retries >= 1)
+        throw new Error('报表连接中断，请重新查询。已保存的日期可继续使用。');
+      retries++;
+      onProgress?.('连接中断，正在重新获取查询结果');
+    }
+  }
+}
+export const getBiDay = (
   query: BiQuery,
   signal?: AbortSignal,
-): Promise<BiDay> =>
-  (
-    await axios.get<BiDay>('/api/growth-decision/bi/day', {
+  onProgress?: (message: string) => void,
+) =>
+  readReport<BiDay>(
+    {
+      url: '/api/growth-decision/bi/day',
+      method: 'get',
       params: query,
       signal,
-      timeout: 180000,
-    })
-  ).data;
-export const getBiChannelSpend = async (
+    },
+    onProgress,
+  );
+
+export const getBiChannelSpend = (
   date: string,
   appId: string,
   signal?: AbortSignal,
-): Promise<BiPart> =>
-  (
-    await axios.get<BiPart>('/api/growth-decision/bi/channel-spend', {
-      params: { date, appId },
+) =>
+  readReport<BiPart>({
+    url: '/api/growth-decision/bi/channel-spend',
+    method: 'get',
+    params: { date, appId },
+    signal,
+  });
+
+export const getRoasReport = (
+  query: CreativeAnalysisQuery,
+  signal: AbortSignal,
+  onProgress: (message: string) => void,
+) =>
+  readReport<RoasReport>(
+    {
+      url: '/api/growth-decision/roas-report',
+      method: 'post',
+      data: query,
       signal,
-      timeout: 180000,
-    })
-  ).data;
+    },
+    onProgress,
+  );
 export const getBiProducts = async (): Promise<BiProduct[]> =>
   (
     await axios.get<BiProduct[]>('/api/growth-decision/bi/products', {

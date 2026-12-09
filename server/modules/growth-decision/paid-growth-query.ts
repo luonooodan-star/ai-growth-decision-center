@@ -1,9 +1,12 @@
 import type { DorisQueryResult, DorisRow } from './doris-result-normalizer';
 
 type Query = Record<string, unknown>;
-const saturated = (r: DorisQueryResult) =>
+// Wider detail pages avoid a tree of extra queries for high-cardinality ad data.
+// Older gateways can still silently cap results at 1,000 rows.
+const saturated = (r: DorisQueryResult, limit = 1000) =>
   r.truncated ||
-  (r.rows?.length || 0) >= 1000 ||
+  r.rows?.length === 1000 ||
+  (r.rows?.length || 0) >= limit ||
   Number(r.row_count || 0) > (r.rows?.length || 0);
 /** Split by disjoint dimension manifests, never use an invented offset or publish a capped result. */
 export async function completeBiQuery(
@@ -14,7 +17,15 @@ export async function completeBiQuery(
   let active = 0;
   const waiting: Array<() => void> = [];
   const deadline = Date.now() + 120000;
-  const run = async (q: Query) => {
+  const detailLimit =
+    (args.dataset === 'bi_ads.ads_paid_acquisition_daily' ||
+      args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric') &&
+    (args.dimensions as string[]).some((field) =>
+      ['creative_id', 'cohort_index'].includes(field),
+    )
+      ? 4000
+      : 1000;
+  const run = async (q: Query, limit = 1000) => {
     if (Date.now() > deadline)
       throw new Error('本次查询超过两分钟，请缩小产品 / 渠道范围后重试');
     if (++calls > 300)
@@ -28,7 +39,7 @@ export async function completeBiQuery(
     try {
       if (Date.now() > deadline)
         throw new Error('本次查询超过两分钟，请缩小产品 / 渠道范围后重试');
-      return await query({ ...q, limit: 1000 });
+      return await query({ ...q, limit });
     } finally {
       const next = waiting.shift();
       if (next) next();
@@ -36,8 +47,8 @@ export async function completeBiQuery(
     }
   };
   const read = async (q: Query): Promise<DorisRow[]> => {
-    const result = await run(q);
-    if (!saturated(result)) return result.rows || [];
+    const result = await run(q, detailLimit);
+    if (!saturated(result, detailLimit)) return result.rows || [];
     const filters = JSON.parse(String(q.filters_json || '{}')) as Record<
       string,
       unknown
@@ -140,7 +151,7 @@ export async function completeBiQuery(
       return results.flat();
     }
     throw new Error(
-      '明细达到 1000 行且无法安全分片；未发布截断数据，请缩小范围',
+      '明细达到返回上限且无法安全分片；未发布截断数据，请缩小范围',
     );
   };
   const before = await run({ ...args, dimensions: [] });

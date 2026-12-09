@@ -2,6 +2,7 @@ import type { BuyerChannelOption } from '@shared/buyer-channel-options';
 import {
   getBiProductOptions,
   getRoasBuyerChannels,
+  getRoasReport,
 } from '../../api/paid-growth';
 import type { BiProduct } from '@shared/paid-growth.interface';
 import {
@@ -176,15 +177,9 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     };
     try {
       if (!behavior) {
-        setRoas(
-          (
-            await axios.post<RoasReport>(
-              '/api/growth-decision/roas-report',
-              q,
-              { signal: controller.signal, timeout: 180000 },
-            )
-          ).data,
-        );
+        const result = await getRoasReport(q, controller.signal, setProgress);
+        if (controller.signal.aborted) return;
+        setRoas(result);
         setLoadedRoasScope(q);
       } else {
         let job: CreativeAnalysisJob = await startCreativeAnalysis(

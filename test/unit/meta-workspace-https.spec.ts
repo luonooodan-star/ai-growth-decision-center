@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { get } from 'node:https';
@@ -16,11 +16,26 @@ describe('workspace HTTPS listener', () => {
     root = mkdtempSync(join(tmpdir(), 'workspace-tls-test-'));
     const cert = join(root, 'cert.pem');
     const key = join(root, 'key.pem');
+    const config = join(root, 'openssl.cnf');
+    writeFileSync(
+      config,
+      [
+        '[req]',
+        'distinguished_name = dn',
+        'x509_extensions = server',
+        '[dn]',
+        'CN = localhost',
+        '[server]',
+        'subjectAltName = DNS:localhost',
+      ].join('\n'),
+    );
     execFileSync(
       'openssl',
       [
         'req',
         '-x509',
+        '-config',
+        config,
         '-newkey',
         'rsa:2048',
         '-nodes',

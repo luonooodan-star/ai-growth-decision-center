@@ -11,7 +11,10 @@ export class RoasReportService {
     private readonly bi: PaidGrowthService,
     private readonly cache: ReportCacheService,
   ) {}
-  async query(q: CreativeAnalysisQuery): Promise<RoasReport> {
+  async query(
+    q: CreativeAnalysisQuery,
+    progress?: (message: string) => void,
+  ): Promise<RoasReport> {
     validateCreativeAnalysisQuery(q);
     if (dorisWorkPriority.getStore() !== 'background')
       this.cache.select(
@@ -32,6 +35,7 @@ export class RoasReportService {
         date <= q.end;
         date = new Date(Date.parse(date) + 86400000).toISOString().slice(0, 10)
       ) {
+        progress?.(`正在读取 ${platform === 'ios' ? 'iOS' : '安卓'} · ${date}`);
         const task = { kind: 'roas' as const, date, platform, hourly: false };
         this.cache.track(task);
         const old = this.cache.read<RoasReport>(task);

@@ -1,3 +1,4 @@
+import { ReportWaitService } from './report-wait.service';
 import { FacebookBalanceController } from './facebook-balance.controller';
 import { TikTokBalanceController } from './tiktok-balance.controller';
 import { RoasReportService } from './roas-report.service';
@@ -49,6 +50,7 @@ import { MetaAdjustmentService } from './meta-adjustment.service';
     GrowthMavisMcpController,
   ],
   providers: [
+    ReportWaitService,
     ReportCacheService,
     RoasReportService,
     ReportScheduleService,

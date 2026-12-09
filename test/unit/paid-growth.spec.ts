@@ -41,6 +41,42 @@ const day = (date = '2026-09-19'): BiDay => ({
   events: { state: 'fresh', rows: [{ ...dimension, metric_value: 20 }] },
 });
 describe('integrated paid growth BI', () => {
+  test('reads a 2295-row ROAS slice in one detail query and still verifies totals', async () => {
+    const args = {
+      dataset: 'bi_ads.ads_paid_acquisition_cohort_metric',
+      dimensions: ['campaign_id', 'cohort_index'],
+      metrics: ['cumulative_metric_value'],
+    };
+    const rows = Array.from({ length: 2295 }, (_, i) => ({
+      campaign_id: String(Math.floor(i / 15)),
+      cohort_index: i % 15,
+      cumulative_metric_value: 1,
+    }));
+    const query = jest.fn(async (q: Record<string, unknown>) =>
+      (q.dimensions as string[]).length
+        ? { rows: rows.slice(0, Number(q.limit)) }
+        : { rows: [{ cumulative_metric_value: rows.length }] },
+    );
+    expect(await completeBiQuery(query, args)).toHaveLength(rows.length);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1][0].limit).toBe(4000);
+  });
+
+  test('treats a legacy 1000-row cap as incomplete even with a larger requested page', async () => {
+    const query = async (q: Record<string, unknown>) => ({
+      rows: (q.dimensions as string[]).length
+        ? Array.from({ length: 1000 }, () => ({ creative_id: '1', spend: 1 }))
+        : [{ spend: 1000 }],
+    });
+    await expect(
+      completeBiQuery(query, {
+        dataset: 'bi_ads.ads_paid_acquisition_daily',
+        dimensions: ['creative_id'],
+        metrics: ['spend'],
+      }),
+    ).rejects.toThrow('无法安全分片');
+  });
+
   test('500 campaigns across countries use low-cardinality shards, not 500 campaign requests', async () => {
     const rows = ['IN', 'US', 'BR'].flatMap((country_code) =>
       Array.from({ length: 500 }, (_, i) => ({

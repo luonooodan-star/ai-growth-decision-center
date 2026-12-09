@@ -2404,8 +2404,13 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
   }
 
   async queryMetric(
-    argumentsValue: Record<string, unknown>,
+    args: Record<string, unknown>,
+    maxRows: 1000 | 4000 = 1000,
   ): Promise<DorisQueryResult> {
+    const argumentsValue = {
+      ...args,
+      limit: Math.min(maxRows, Number(args.limit) || 1000),
+    };
     const key = JSON.stringify([
       personalScopeKey(),
       dorisWorkPriority.getStore() || 'interactive',
@@ -2425,11 +2430,7 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     argumentsValue: Record<string, unknown>,
   ): Promise<DorisQueryResult> {
     const result: unknown = await this.queryGate.run(
-      () =>
-        this.callMcpTool('query_metric', {
-          ...argumentsValue,
-          limit: Math.min(1000, Number(argumentsValue.limit) || 1000),
-        }),
+      () => this.callMcpTool('query_metric', argumentsValue),
       personalScopeKey(),
       dorisWorkPriority.getStore() === 'background',
     );

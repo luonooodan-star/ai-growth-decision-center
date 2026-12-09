@@ -409,6 +409,12 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               refresh: refresh ? '1' : undefined,
             },
             abort.signal,
+            (message) => {
+              if (!abort.signal.aborted)
+                setProgress(
+                  `已更新 ${updated}/${requestedDates.length} 天 · ${date} · ${message}`,
+                );
+            },
           );
         } catch (e) {
           if (abort.signal.aborted) throw e;

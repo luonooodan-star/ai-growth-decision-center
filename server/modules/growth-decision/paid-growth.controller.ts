@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Query } from '@nestjs/common';
+import { ReportWaitService } from './report-wait.service';
+import { Controller, Get, Headers, Post, Query } from '@nestjs/common';
 import type { BiQuery } from '@shared/paid-growth.interface';
 import { PaidGrowthService } from './paid-growth.service';
 import { LocalDatabaseService } from '@server/database/local-database.service';
@@ -9,6 +10,7 @@ import { AdAdjustmentService } from './ad-adjustment.service';
 @Controller('api/growth-decision/bi')
 export class PaidGrowthController {
   constructor(
+    private readonly waits: ReportWaitService,
     private readonly service: PaidGrowthService,
     private readonly db: LocalDatabaseService,
     private readonly adjustment: AdAdjustmentService,
@@ -24,14 +26,22 @@ export class PaidGrowthController {
         metrics,
       }));
   }
-  @Get('day') day(@Query() query: BiQuery) {
-    return this.service.day(query);
+  @Get('day') day(
+    @Query() query: BiQuery,
+    @Headers('x-report-wait') ticket?: string,
+  ) {
+    return this.waits.read(ticket, 'day', query, (progress) =>
+      this.service.day(query, progress),
+    );
   }
   @Get('channel-spend') channelSpend(
     @Query('date') date: string,
     @Query('appId') appId: string,
+    @Headers('x-report-wait') ticket?: string,
   ) {
-    return this.service.channelSpend(date, appId);
+    return this.waits.read(ticket, 'channel-spend', { date, appId }, () =>
+      this.service.channelSpend(date, appId),
+    );
   }
   @Get('adjustment-day') adjustmentDay(@Query() query: AdjustmentQuery) {
     return this.adjustment.day(query);

@@ -1,17 +1,24 @@
+import { ReportWaitService } from './report-wait.service';
 import { PaidGrowthService } from './paid-growth.service';
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Post } from '@nestjs/common';
 import type { CreativeAnalysisQuery } from '@shared/creative-analysis.interface';
 import { RoasReportService } from './roas-report.service';
 @Controller('api/growth-decision/roas-report')
 export class RoasReportController {
   constructor(
+    private readonly waits: ReportWaitService,
     private readonly service: RoasReportService,
     private readonly bi: PaidGrowthService,
   ) {}
   @Get('channels') channels() {
     return this.bi.buyerChannelOptions();
   }
-  @Post() query(@Body() q: CreativeAnalysisQuery) {
-    return this.service.query(q);
+  @Post() query(
+    @Body() q: CreativeAnalysisQuery,
+    @Headers('x-report-wait') ticket?: string,
+  ) {
+    return this.waits.read(ticket, 'roas', q, (progress) =>
+      this.service.query(q, progress),
+    );
   }
 }

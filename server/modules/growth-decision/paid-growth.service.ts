@@ -90,7 +90,7 @@ export class PaidGrowthService {
   private async query(args: Record<string, unknown>) {
     // All consumers share the bounded/fair gate in GrowthDataFetchService.
     // An extra unbounded FIFO here hides requests from its fairness policy.
-    return this.fetcher.queryMetric(args);
+    return this.fetcher.queryMetric(args, 4000);
   }
   constructor(
     private readonly database: LocalDatabaseService,
@@ -98,7 +98,7 @@ export class PaidGrowthService {
     private readonly growth: GrowthDecisionService,
   ) {}
 
-  async day(q: BiQuery): Promise<BiDay> {
+  async day(q: BiQuery, progress?: (message: string) => void): Promise<BiDay> {
     validateBiQuery(q);
     const username = centerIdentity.getStore();
     const designer = username
@@ -112,6 +112,7 @@ export class PaidGrowthService {
         : {}),
     };
     const base = { start_date: q.date, end_date: q.date };
+    progress?.('正在读取消耗和安装');
     const dailyRaw = await this.part(
       {
         ...base,
@@ -164,31 +165,21 @@ export class PaidGrowthService {
       cohort_index: 0,
       cohort_unit: 'D',
     };
-    const revenue = classifiedMediaPart(
-      await this.part(
+    progress?.('正在读取 D0 收入和事件');
+    const readMetric = async (metric_id: string) => {
+      const part = await this.part(
         {
           ...cohort,
-          filters_json: JSON.stringify({ ...mature, metric_id: 'revenue' }),
+          filters_json: JSON.stringify({ ...mature, metric_id }),
         },
         q.refresh === '1',
-      ),
-      q.media,
-      campaignChannels,
-    );
-    const events = classifiedMediaPart(
-      await this.part(
-        {
-          ...cohort,
-          filters_json: JSON.stringify({
-            ...mature,
-            metric_id: 'revenue_events',
-          }),
-        },
-        q.refresh === '1',
-      ),
-      q.media,
-      campaignChannels,
-    );
+      );
+      return classifiedMediaPart(part, q.media, campaignChannels);
+    };
+    const [revenue, events] = await Promise.all([
+      readMetric('revenue'),
+      readMetric('revenue_events'),
+    ]);
     return {
       date: q.date,
       level: q.level,
