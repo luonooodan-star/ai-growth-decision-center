@@ -201,6 +201,9 @@ export function biRows(days: BiDay[]): BiRow[] {
       result.set(key, row);
     }
   }
+  const staleRoas = days.some(
+    (day) => day.daily.state === 'stale' || day.revenue.state === 'stale',
+  );
   for (const row of result.values()) {
     // A missing report day invalidates the period total, unlike a complete day with no row (no activity).
     if (days.some((d) => d.daily.state === 'missing'))
@@ -218,7 +221,8 @@ export function biRows(days: BiDay[]): BiRow[] {
     row.mediaCpi = ratio(row.spend, row.mediaInstalls);
     row.cpm = ratio(row.spend, row.impressions, 1000);
     row.ctr = ratio(row.clicks, row.impressions, 100);
-    row.d0Roas = ratio(row.revenue, row.spend, 100);
+    // A failed refresh can return yesterday's revenue alongside newly fetched spend.
+    row.d0Roas = staleRoas ? null : ratio(row.revenue, row.spend, 100);
   }
   return [...result.values()].sort((a, b) => (b.spend ?? -1) - (a.spend ?? -1));
 }

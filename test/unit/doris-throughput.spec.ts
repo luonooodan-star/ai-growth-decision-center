@@ -5,6 +5,7 @@ import { DorisQueryGate } from '@server/modules/growth-decision/doris-query-gate
 import { GrowthDataFetchService } from '@server/modules/growth-decision/growth-data-fetch.service';
 import { PaidGrowthService } from '@server/modules/growth-decision/paid-growth.service';
 import { biTrendPoint } from '@shared/bi-summary';
+import { biRows } from '@shared/paid-growth';
 
 const request = {
   date: '2026-11-21',
@@ -46,7 +47,13 @@ function fixture() {
         ...(grouped ? { metric_id } : {}),
         ...(detail ? { ...identity, creative_id: 'b' } : {}),
         metric_value:
-          metric_id === 'revenue' ? 25 : detail && mode === 'bad' ? 6 : 5,
+          metric_id === 'revenue'
+            ? mode === 'backfilled'
+              ? 35
+              : 25
+            : detail && mode === 'bad'
+              ? 6
+              : 5,
       })),
     };
   });
@@ -80,6 +87,25 @@ test('six days of creative BI use four checked reads per day and share raw amoun
   expect(queryMetric).toHaveBeenCalledTimes(24);
   expect((await service.day(request)).events.state).toBe('cached');
   expect(queryMetric).toHaveBeenCalledTimes(24);
+});
+test('detail ROAS uses the backfilled source after refresh and hides a ratio based on stale revenue', async () => {
+  const { service, setMode } = fixture();
+  const roas = async (refresh?: string) =>
+    biRows([await service.day({ ...request, refresh })]).find(
+      (row) => row.spend === 70,
+    );
+  expect((await roas())?.d0Roas).toBeCloseTo((25 / 70) * 100);
+  setMode('backfilled');
+  expect((await roas())?.revenue).toBe(25);
+  expect((await roas('1'))?.d0Roas).toBe(50);
+  setMode('timeout');
+  expect(await roas('1')).toMatchObject({
+    spend: 70,
+    revenue: 35,
+    d0Roas: null,
+  });
+  setMode('backfilled');
+  expect((await roas('1'))?.d0Roas).toBe(50);
 });
 test('a single cache miss reads only the missing metric', async () => {
   const { service, queryMetric, cache } = fixture();

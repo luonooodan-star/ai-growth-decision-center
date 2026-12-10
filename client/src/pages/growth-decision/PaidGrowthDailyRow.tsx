@@ -23,13 +23,20 @@ export const PaidGrowthDailyRow = memo(function PaidGrowthDailyRow({
   const daily = biSummary([day]);
   const spend = media ? biChannelSpend([day], media) : daily.spend;
   const installs = daily.installs;
+  const sources = [
+    ['投放', day.daily],
+    ...(!designer
+      ? ([
+          ['D0 收入', day.revenue],
+          ['D0 事件', day.events],
+        ] as const)
+      : []),
+  ] as const;
   return (
     <TableRow>
       <TableCell className="whitespace-nowrap">{day.date}</TableCell>
       <TableCell className="text-xs">
-        {(designer ? [day.daily] : [day.daily, day.revenue, day.events])
-          .map((p) => states[p.state])
-          .join(' / ')}
+        {sources.map(([, part]) => states[part.state]).join(' / ')}
       </TableCell>
       <TableCell className="text-right tabular-nums">{number(spend)}</TableCell>
       <TableCell className="text-right tabular-nums">
@@ -39,9 +46,20 @@ export const PaidGrowthDailyRow = memo(function PaidGrowthDailyRow({
         {number(spend !== null && installs ? spend / installs : null, 3)}
       </TableCell>
       <TableCell className="whitespace-nowrap text-xs text-slate-500">
-        {day.daily.updatedAt
-          ? new Date(day.daily.updatedAt).toLocaleString('zh-CN')
-          : '未获取'}
+        {sources.map(
+          ([label, part]) =>
+            part.state !== 'unsupported' && (
+              <div key={label}>
+                {label} ·{' '}
+                {part.updatedAt
+                  ? new Date(part.updatedAt).toLocaleString('zh-CN', {
+                      timeZone: 'Asia/Shanghai',
+                    })
+                  : '未取得'}
+                {part.state === 'stale' ? '（旧缓存）' : ''}
+              </div>
+            ),
+        )}
       </TableCell>
     </TableRow>
   );

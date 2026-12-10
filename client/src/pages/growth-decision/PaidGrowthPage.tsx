@@ -315,6 +315,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       setError('请选择 1～31 天；大范围请分月查询。');
       return;
     }
+    const yesterday = format(
+      paidGrowthQuickRange('yesterday').from,
+      'yyyy-MM-dd',
+    );
     void refreshStandards(refresh);
     controller.current?.abort();
     const abort = new AbortController();
@@ -391,7 +395,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               levels: requestedLevels.join(','),
               appId,
               media,
-              refresh: refresh ? '1' : undefined,
+              refresh: refresh || date === yesterday ? '1' : undefined,
             },
             abort.signal,
             (message) => {
@@ -588,15 +592,17 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     .map((day) => day.daily.updatedAt)
     .filter(Boolean)
     .sort()[0];
+  const sourceLabels = { daily: '投放', revenue: 'D0 收入', events: 'D0 事件' };
+  const visibleParts = designer
+    ? (['daily'] as const)
+    : (['daily', 'revenue', 'events'] as const);
+  const staleSources = visibleParts.filter((key) =>
+    days.some((day) => day[key].state === 'stale'),
+  );
   const issues = days.flatMap((day) =>
-    (designer
-      ? (['daily'] as const)
-      : (['daily', 'revenue', 'events'] as const)
-    ).flatMap((key) =>
+    visibleParts.flatMap((key) =>
       day[key].message
-        ? [
-            `${day.date} · ${{ daily: '投放', revenue: 'D0 收入', events: 'D0 事件' }[key]}：${day[key].message}`,
-          ]
+        ? [`${day.date} · ${sourceLabels[key]}：${day[key].message}`]
         : [],
     ),
   );
@@ -811,7 +817,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-xs text-slate-500">快速查询</span>
+          <span className="mr-1 text-xs text-slate-500">快捷日期</span>
           {(
             [
               ['today', '今天'],
@@ -899,7 +905,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             void load(true, levels, { from: start, to: end }, true)
           }
         >
-          仅重试失败的 {failedDates.length} 天
+          {failedDates.length} 天有指标未更新，点击重试
         </Button>
       )}
       {loadedScope && loadedScope !== queryScope && (
@@ -989,7 +995,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                   </TableHead>
                   <TableHead className="text-right">Adjust 安装</TableHead>
                   <TableHead className="text-right">Adjust CPI ($)</TableHead>
-                  <TableHead>最近获取</TableHead>
+                  <TableHead>上次成功抓取（北京时间）</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1040,6 +1046,20 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             </Button>
           </div>
         </div>
+        {busy && (
+          <p role="status" className="px-5 pb-3 text-sm text-blue-600">
+            {progress}。本次查询完成前，明细可能仍显示上次结果。
+          </p>
+        )}
+        {staleSources.length > 0 && (
+          <p role="status" className="px-5 pb-3 text-sm text-amber-700">
+            {staleSources.map((key) => sourceLabels[key]).join('、')}{' '}
+            正在显示旧缓存。各项成功抓取时间见「每日数据与完整性」。
+            {!designer &&
+              staleSources.some((key) => key !== 'events') &&
+              '请点击「重新拉取」更新消耗和 D0 收入后查看明细 ROAS。'}
+          </p>
+        )}
         {designer && (
           <p className="border-t px-5 py-3 text-xs text-slate-500">
             设计只读：仅展示本人 Doris Key
