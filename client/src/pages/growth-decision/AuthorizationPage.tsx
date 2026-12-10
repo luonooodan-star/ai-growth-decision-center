@@ -13,6 +13,7 @@ export default function AuthorizationPage() {
     meta,
     ownerId,
     checkedAt,
+    checking,
     diagnostic,
     reason,
     refresh,
@@ -91,10 +92,10 @@ export default function AuthorizationPage() {
         <Button
           variant="outline"
           onClick={refresh}
-          disabled={meta === 'checking'}
+          disabled={checking}
         >
           <RefreshCw className="mr-2 size-4" />
-          重新检测
+          {checking ? '检测中…' : '重新检测'}
         </Button>
       </div>
       <div

@@ -319,7 +319,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       paidGrowthQuickRange('yesterday').from,
       'yyyy-MM-dd',
     );
-    void refreshStandards(refresh);
+    void refreshStandards();
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;

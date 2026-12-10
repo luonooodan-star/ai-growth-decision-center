@@ -9,7 +9,10 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BiCacheStore } from './bi-cache-store';
 import type { BiPart } from '@shared/paid-growth.interface';
-import type { MetricStandardProduct } from '@shared/metric-signals';
+import type {
+  MetricLibraryProduct,
+  MetricStandardProduct,
+} from '@shared/metric-signals';
 import type { OperationObservation } from '@shared/meta-operations';
 import { adjustmentOperations } from '../modules/growth-decision/adjustment-operations';
 
@@ -331,6 +334,31 @@ export class LocalDatabaseService implements OnModuleDestroy {
     read(this.systemDatabase);
     if (personalDataIdentity.getStore()) read(this.database);
     return [...catalog.values()];
+  }
+
+  listMetricLibrary(): MetricLibraryProduct[] {
+    const values = new Map(
+      this.database
+        .prepare(
+          "SELECT id, json_extract(payload, '$.latestMetricValues') AS actuals FROM growth_product",
+        )
+        .all()
+        .map(
+          (row) =>
+            [
+              String(row.id),
+              row.actuals
+                ? this.parsePayload<GrowthProduct['latestMetricValues']>(
+                    row.actuals,
+                  )
+                : undefined,
+            ] as const,
+        ),
+    );
+    return this.listMetricStandards().map((product) => ({
+      ...product,
+      latestMetricValues: values.get(product.id),
+    }));
   }
 
   listProducts(): GrowthProduct[] {

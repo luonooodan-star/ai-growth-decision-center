@@ -168,6 +168,7 @@ export class MetaAdjustmentService {
         metaFailure?.code === undefined
           ? ''
           : `（Meta #${metaFailure.code}${metaFailure.subcode === undefined ? '' : `/${metaFailure.subcode}`}）`;
+      this.logger.warn(`Meta 桥接状态检测未通过 · ${code}${metaCode}`);
       const reasons: Record<string, string> = {
         AUTH_REQUIRED:
           '个人授权缺失、失效或适配器身份版本不兼容，请检查个人授权。',

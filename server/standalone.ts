@@ -62,6 +62,12 @@ async function bootstrap(): Promise<void> {
   }
 
   const sessions = new CenterSessions(accessPassword);
+  const connectionPaths = new Set([
+    '/api/center/me',
+    '/api/growth-decision/adjustments/authorization-status',
+    '/api/growth-decision/bi/standards',
+    '/api/growth-decision/bi/metric-library',
+  ]);
   const loginJson = json({ limit: '4kb' });
   // Nest detects installed parsers by middleware name, without checking the
   // mount path. Mounting jsonParser directly here suppresses its global parser
@@ -79,7 +85,22 @@ async function bootstrap(): Promise<void> {
       next: NextFunction,
     ): Promise<void> => {
       try {
-        if (request.path === '/health/live') {
+        const path = request.path;
+        if (connectionPaths.has(path)) {
+          const start = Date.now();
+          response.once('close', () => {
+            const elapsed = Date.now() - start;
+            if (
+              elapsed >= 5000 ||
+              response.statusCode >= 400 ||
+              !response.writableFinished
+            )
+              logger.warn(
+                `连接检查 ${path} · ${response.writableFinished ? response.statusCode : '客户端已断开'} · ${elapsed}ms`,
+              );
+          });
+        }
+        if (path === '/health/live') {
           response.json({
             ok: true,
             releaseId: process.env.GROWTH_RELEASE_ID || 'legacy',
@@ -229,6 +250,7 @@ async function bootstrap(): Promise<void> {
             request.method === 'GET' &&
             [
               '/api/growth-decision/dashboard',
+              '/api/growth-decision/bi/metric-library',
               '/api/growth-decision/adjustments/account-billing-probe',
               '/api/growth-decision/meta-operations/weekly',
             ].includes(request.path)

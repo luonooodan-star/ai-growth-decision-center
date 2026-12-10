@@ -18,6 +18,9 @@ export class PaidGrowthController {
   @Get('standards') standards(): MetricStandardProduct[] {
     return this.db.listMetricStandards();
   }
+  @Get('metric-library') metricLibrary() {
+    return this.db.listMetricLibrary();
+  }
   @Get('day') day(
     @Query() query: BiQuery,
     @Headers('x-report-wait') ticket?: string,

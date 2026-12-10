@@ -254,8 +254,12 @@ export class PaidGrowthService {
     source: Parameters<typeof completeBiQuery>[0] = (args) => this.query(args),
   ): Promise<BiPart> {
     const key = personalScopeKey() + ':' + namespace + JSON.stringify(args);
-    const raw = this.database.getBiCache(key);
-    const cache: BiPart | undefined = raw ? JSON.parse(raw) : undefined;
+    const readCache = (): BiPart | undefined => {
+      const raw = this.database.getBiCache(key);
+      return raw ? JSON.parse(raw) : undefined;
+    };
+    // A large creative snapshot only needs decoding on forced reads if Doris fails.
+    const cache = !refresh || cacheOnly ? readCache() : undefined;
     if (cacheOnly)
       return Promise.resolve(
         cache
@@ -288,10 +292,11 @@ export class PaidGrowthService {
         this.database.saveBiCache(key, JSON.stringify(part), part);
         return part;
       } catch (error: unknown) {
+        const previous = refresh ? readCache() : cache;
         return {
-          rows: cache?.rows || [],
-          updatedAt: cache?.updatedAt,
-          state: cache ? 'stale' : 'missing',
+          rows: previous?.rows || [],
+          updatedAt: previous?.updatedAt,
+          state: previous ? 'stale' : 'missing',
           message: error instanceof Error ? error.message : 'Doris 查询失败',
         };
       } finally {

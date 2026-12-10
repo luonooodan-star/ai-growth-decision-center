@@ -3,6 +3,7 @@ import {
   createBiStandardsReader,
   type StandardsSnapshot,
 } from '@/api/bi-standards';
+import { useReadRecovery } from '@/components/useReadRecovery';
 import { Button } from '@/components/ui/button';
 
 export function useBiStandards(active: boolean) {
@@ -29,6 +30,7 @@ export function useBiStandards(active: boolean) {
       reader.cancel();
     };
   }, [active, reader, refreshStandards]);
+  useReadRecovery(active && snapshot.retryable === true, refreshStandards);
   const standardsNotice = active && snapshot.warning && (
     <div
       role="status"

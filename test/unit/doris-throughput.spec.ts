@@ -57,9 +57,10 @@ function fixture() {
       })),
     };
   });
+  const getBiCache = jest.fn((key: string) => cache.get(key));
   const service = new PaidGrowthService(
     {
-      getBiCache: (key: string) => cache.get(key),
+      getBiCache,
       saveBiCache: (key: string, raw: string) => cache.set(key, raw),
     } as never,
     { queryMetric } as never,
@@ -67,6 +68,7 @@ function fixture() {
   );
   return {
     service,
+    getBiCache,
     queryMetric,
     cache,
     setMode: (value: string) => {
@@ -106,6 +108,18 @@ test('detail ROAS uses the backfilled source after refresh and hides a ratio bas
   });
   setMode('backfilled');
   expect((await roas('1'))?.d0Roas).toBe(50);
+});
+test('a forced creative pull reads large cached snapshots only for sources that fail', async () => {
+  const { service, getBiCache, setMode } = fixture();
+  await service.day(request);
+  getBiCache.mockClear();
+  await service.day({ ...request, refresh: '1' });
+  expect(getBiCache).not.toHaveBeenCalled();
+  setMode('timeout');
+  const day = await service.day({ ...request, refresh: '1' });
+  expect(day.daily.state).toBe('fresh');
+  expect(day.revenue.state).toBe('stale');
+  expect(getBiCache).toHaveBeenCalledTimes(2);
 });
 test('a single cache miss reads only the missing metric', async () => {
   const { service, queryMetric, cache } = fixture();

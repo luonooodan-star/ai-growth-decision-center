@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchMetricCatalog, temporaryReadError } from '@/api/bi-standards';
+import { useReadRecovery } from '@/components/useReadRecovery';
+import type { MetricLibraryProduct } from '@shared/metric-signals';
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,7 +12,6 @@ import {
 } from 'lucide-react';
 
 import type {
-  GrowthDashboardResponse,
   GrowthMetricDefinition,
   GrowthMetricKey,
   GrowthProduct,
@@ -89,7 +91,7 @@ const actualValue = (
   return value.toFixed(3);
 };
 
-const draftsFromProduct = (product?: GrowthProduct): MetricDrafts => {
+const draftsFromProduct = (product?: MetricLibraryProduct): MetricDrafts => {
   const result: MetricDrafts = {
     cpi: { ...EMPTY_DRAFTS.cpi },
     cpa: { ...EMPTY_DRAFTS.cpa },
@@ -110,9 +112,10 @@ const draftsFromProduct = (product?: GrowthProduct): MetricDrafts => {
 };
 
 const MetricLibraryPage = () => {
-  const [dashboard, setDashboard] = useState<GrowthDashboardResponse | null>(
-    null,
-  );
+  const [products, setProducts] = useState<MetricLibraryProduct[]>([]);
+  const [readError, setReadError] = useState('');
+  const [retryable, setRetryable] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
   const [productId, setProductId] = useState<string>('');
   const [draftsByProduct, setDraftsByProduct] = useState<
     Record<string, MetricDrafts>
@@ -122,32 +125,48 @@ const MetricLibraryPage = () => {
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
 
-  useEffect((): void => {
-    void growthDecision
-      .getDashboard()
-      .then((result: GrowthDashboardResponse): void => {
-        const firstProduct: GrowthProduct | undefined = result.products[0];
-        setDashboard(result);
-        setProductId(firstProduct?.id || '');
-      })
-      .catch((requestError: unknown): void => {
-        setError(
-          requestError instanceof Error
-            ? requestError.message
-            : '指标库加载失败',
-        );
-      })
-      .finally((): void => setLoading(false));
+  const read = useCallback(async () => {
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    try {
+      const catalog = await fetchMetricCatalog<MetricLibraryProduct>(
+        '/api/growth-decision/bi/metric-library',
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setProducts(catalog);
+      setProductId((current) =>
+        catalog.some((p) => p.id === current) ? current : catalog[0]?.id || '',
+      );
+      setReadError('');
+      setRetryable(false);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const temporary = temporaryReadError(error);
+      setRetryable(temporary);
+      setReadError(
+        temporary
+          ? '指标库暂时无法读取，页面会自动重试。'
+          : '指标库读取失败，请检查当前登录及访问权限。',
+      );
+    } finally {
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setLoading(false);
+      }
+    }
   }, []);
+  useEffect(() => {
+    void read();
+    return () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
+  }, [read]);
+  useReadRecovery(retryable, read);
 
-  const product = useMemo<GrowthProduct | undefined>(
-    (): GrowthProduct | undefined =>
-      dashboard?.products.find(
-        (item: GrowthProduct): boolean => item.id === productId,
-      ),
-    [dashboard, productId],
-  );
-
+  const product = products.find((item) => item.id === productId);
   const drafts = draftsByProduct[productId] ?? draftsFromProduct(product);
   const changeProduct = (nextProductId: string): void => {
     setProductId(nextProductId);
@@ -200,16 +219,8 @@ const MetricLibraryPage = () => {
         product.id,
         { metrics },
       );
-      setDashboard((current: GrowthDashboardResponse | null) =>
-        current
-          ? {
-              ...current,
-              products: current.products.map(
-                (item: GrowthProduct): GrowthProduct =>
-                  item.id === updated.id ? updated : item,
-              ),
-            }
-          : current,
+      setProducts((current) =>
+        current.map((item) => (item.id === updated.id ? updated : item)),
       );
       setDraftsByProduct(({ [updated.id]: saved, ...remaining }) => remaining);
       setSuccess('指标标准已保存，下一次 Doris 抓取会按上下界自动比对。');
@@ -258,7 +269,7 @@ const MetricLibraryPage = () => {
               <SelectValue placeholder="选择产品" />
             </SelectTrigger>
             <SelectContent>
-              {dashboard?.products.map((item: GrowthProduct) => (
+              {products.map((item: MetricLibraryProduct) => (
                 <SelectItem key={item.id} value={item.id}>
                   {item.name}
                   {draftsByProduct[item.id] ? ' · 有草稿' : ''}
@@ -280,6 +291,17 @@ const MetricLibraryPage = () => {
         </div>
       </section>
 
+      {readError && (
+        <Alert className="mt-5">
+          <AlertTitle>指标库读取未完成</AlertTitle>
+          <AlertDescription>
+            {readError}{' '}
+            <Button variant="outline" size="sm" onClick={() => void read()}>
+              重试读取
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {error ? (
         <Alert variant="destructive" className="mt-5">
           <AlertCircle className="size-4" />

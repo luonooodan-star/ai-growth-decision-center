@@ -24,6 +24,8 @@ import {
 } from 'react';
 import axios from 'axios';
 import { isCenterSessionError } from '@shared/center-session-error';
+import { temporaryReadError } from '@/api/bi-standards';
+import { useReadRecovery } from './useReadRecovery';
 import TikTokBalanceAlert from './TikTokBalanceAlert';
 import { AuthorizationContext, type Connections } from './AuthorizationContext';
 
@@ -47,9 +49,11 @@ const Layout = () => {
   const [username, setUsername] = useState('');
   const [authError, setAuthError] = useState('');
   const [connection, setConnection] = useState<
-    Omit<Connections, 'username' | 'refresh'>
+    Omit<Connections, 'username' | 'refresh' | 'checking'>
   >({ dorisConfigured: false, meta: 'checking' });
-  const checking = useRef(false);
+  const inFlight = useRef<AbortController | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [retryable, setRetryable] = useState(false);
   const lastCheck = useRef(0);
   const identity = useRef('');
   const logout = async () => {
@@ -84,13 +88,20 @@ const Layout = () => {
     };
   }, []);
   const refresh = useCallback(async () => {
-    if (checking.current) return;
-    checking.current = true;
+    if (inFlight.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    inFlight.current = controller;
     lastCheck.current = Date.now();
-    setAuthError('');
-    setConnection((old) => ({ ...old, meta: 'checking' }));
+    setChecking(true);
+    let stage: 'center' | 'bridge' = 'center';
     try {
-      const { data } = await axios.get('/api/center/me', { timeout: 10000 });
+      const { data } = await axios.get('/api/center/me', {
+        timeout: 10000,
+        signal,
+      });
+      if (signal.aborted) return;
+      setAuthError('');
       if (identity.current && identity.current !== data.username) {
         window.location.reload();
         return;
@@ -113,6 +124,7 @@ const Layout = () => {
         dorisConfigured: data.doris?.configured === true,
       }));
       if (data.role === 'designer') {
+        setRetryable(false);
         setConnection((old) => ({
           ...old,
           meta: 'unavailable',
@@ -122,9 +134,23 @@ const Layout = () => {
         }));
         return;
       }
+      stage = 'bridge';
       const result = await axios.get(
         '/api/growth-decision/adjustments/authorization-status',
-        { timeout: 50000 },
+        { timeout: 50000, signal },
+      );
+      if (signal.aborted) return;
+      setRetryable(
+        result.data.status === 'unavailable' &&
+          [
+            'BRIDGE_TIMEOUT',
+            'BRIDGE_UNREACHABLE',
+            'UPLOADER_ERROR',
+            'META_RATE_LIMIT',
+            'META_TIMEOUT',
+            'META_NETWORK',
+            'META_UPSTREAM',
+          ].includes(result.data.diagnostic),
       );
       setConnection((old) => ({
         ...old,
@@ -139,20 +165,32 @@ const Layout = () => {
         diagnostic: result.data.diagnostic,
         reason: result.data.reason,
       }));
-    } catch {
+    } catch (error) {
+      if (signal.aborted) return;
+      const transient = temporaryReadError(error);
+      setRetryable(transient);
+      const reason =
+        stage === 'center'
+          ? '决策中心身份检查未完成'
+          : 'Meta 桥接状态请求未完成';
       setConnection((old) => ({
         ...old,
         meta: 'unavailable',
         ownerId: undefined,
-        diagnostic: 'CENTER_REQUEST_FAILED',
+        checkedAt: new Date().toISOString(),
+        diagnostic:
+          stage === 'center'
+            ? 'CENTER_REQUEST_FAILED'
+            : 'BRIDGE_STATUS_REQUEST_FAILED',
         reason:
-          '浏览器未能完成决策中心的连接检查请求；不能据此判断 Meta 授权失效。',
+          reason + (transient ? '，连接恢复后会自动复检。' : '，请重新检测。'),
       }));
-      setAuthError(
-        '连接状态暂时读取失败，不代表授权失效；可进入授权页面重新检测',
-      );
+      setAuthError(transient ? '' : reason + '，请进入授权页面重新检测。');
     } finally {
-      checking.current = false;
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setChecking(false);
+      }
     }
   }, []);
   useEffect(() => {
@@ -160,18 +198,30 @@ const Layout = () => {
     // Window switches must not compete with the table's Meta reads. Explicit
     // rechecks on the authorization page still call refresh immediately.
     const onFocus = () => {
-      if (Date.now() - lastCheck.current >= 60000) void refresh();
+      if (
+        !document.hidden &&
+        navigator.onLine !== false &&
+        Date.now() - lastCheck.current >= 60000
+      )
+        void refresh();
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
   }, [refresh]);
+  useReadRecovery(retryable, refresh);
   const navClass = ({ isActive }: { isActive: boolean }): string =>
     `flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium ${
       isActive ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-500'
     }`;
 
   return (
-    <AuthorizationContext.Provider value={{ ...connection, username, refresh }}>
+    <AuthorizationContext.Provider
+      value={{ ...connection, username, checking, refresh }}
+    >
       <div className="min-h-screen bg-slate-50 text-foreground">
         <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
           <div className="mx-auto flex max-w-[1540px] flex-wrap items-center justify-between gap-3 px-5 py-3 lg:px-8">
@@ -254,15 +304,22 @@ const Layout = () => {
                   )
                 ) : (
                   <>
-                    桥接 ·{' '}
+                    {connection.diagnostic === 'CENTER_REQUEST_FAILED'
+                      ? '决策中心'
+                      : 'Meta 桥接'}{' '}
+                    ·{' '}
                     {connection.meta === 'checking'
                       ? '检测中'
                       : connection.meta === 'authorized'
                         ? '已授权'
                         : connection.meta === 'unauthorized'
                           ? '待授权'
-                          : '连接异常'}
-                    {!connection.dorisConfigured && ' · Doris 待配置'}
+                          : retryable
+                            ? '等待复检'
+                            : '检测未完成'}
+                    {username &&
+                      !connection.dorisConfigured &&
+                      ' · Doris 待配置'}
                   </>
                 )}
               </NavLink>
@@ -293,7 +350,7 @@ const Layout = () => {
               )}
               {!paidActive && (
                 <Suspense fallback={pageLoading}>
-                  <Outlet />
+                  <Outlet key={paidScope} />
                 </Suspense>
               )}
             </>

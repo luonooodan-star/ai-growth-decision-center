@@ -5,6 +5,8 @@ export type MetricStandardProduct = Pick<
   GrowthProduct,
   'id' | 'name' | 'channel' | 'dorisAppId' | 'metrics'
 >;
+export type MetricLibraryProduct = MetricStandardProduct &
+  Pick<GrowthProduct, 'latestMetricValues'>;
 export interface MetricSignal {
   state: 'bad' | 'good' | 'unknown';
   label: string;

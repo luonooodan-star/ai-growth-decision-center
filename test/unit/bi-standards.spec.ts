@@ -52,6 +52,7 @@ describe('BI metric standards', () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(await next).toEqual({
       ...original,
+      retryable: true,
       warning: expect.stringContaining('上次成功'),
     });
     expect(get).toHaveBeenCalledTimes(3);

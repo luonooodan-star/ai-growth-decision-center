@@ -188,7 +188,12 @@ describe('personal Doris authorization and data isolation', () => {
       expect(db.listMetricStandards()[0].metrics).toEqual(updated.metrics);
       expect(count()).toBe(0);
       for (const id of [product.id, 'old-personal']) {
-        const own = { ...product, id, accountIds: ['private-account'] };
+        const own = {
+          ...product,
+          id,
+          accountIds: ['private-account'],
+          latestMetricValues: { cpi: 2.9 },
+        };
         personal()
           .prepare(
             'INSERT INTO growth_product(id,name,updated_at,payload) VALUES (?,?,?,?)',
@@ -199,16 +204,24 @@ describe('personal Doris authorization and data isolation', () => {
       expect(standards.map((s) => s.id)).toEqual([product.id, 'old-personal']);
       expect(standards[0].metrics).toEqual(updated.metrics);
       expect(JSON.stringify(standards)).not.toContain('private-account');
+      const library = db.listMetricLibrary();
+      expect(library[0]).toEqual({
+        ...standards[0],
+        latestMetricValues: { cpi: 2.9 },
+      });
+      expect(library[1].id).toBe('old-personal');
+      expect(
+        runPersonalData('jsa', () => db.listMetricLibrary())[0]
+          .latestMetricValues,
+      ).toBeUndefined();
       expect(standards).toEqual(
-        db
-          .listProducts()
-          .map(({ id, name, channel, dorisAppId, metrics }) => ({
-            id,
-            name,
-            channel,
-            dorisAppId,
-            metrics,
-          })),
+        db.listProducts().map(({ id, name, channel, dorisAppId, metrics }) => ({
+          id,
+          name,
+          channel,
+          dorisAppId,
+          metrics,
+        })),
       );
     });
     db.saveProduct(product);
