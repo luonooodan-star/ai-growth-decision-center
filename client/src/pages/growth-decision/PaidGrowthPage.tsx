@@ -39,6 +39,7 @@ import {
 import {
   getBiDay,
   getBiProductOptions,
+  ReportConnectionError,
   syncBiProducts,
 } from '@/api/paid-growth';
 import type { MetaAdEntity } from '@shared/api.interface';
@@ -99,6 +100,24 @@ const errorText = (e: unknown) =>
     : e instanceof Error
       ? e.message
       : '请求失败';
+
+type ReportDay = BiDay & { requestError?: string };
+function unavailableDay(
+  date: string,
+  levels: BiLevel[],
+  message: string,
+): ReportDay {
+  const missing = { state: 'missing' as const, rows: [], message };
+  return {
+    date,
+    level: levels[0],
+    levels,
+    daily: missing,
+    revenue: missing,
+    events: missing,
+    requestError: message,
+  };
+}
 const allColumns: Array<{
   key: keyof BiRow;
   label: string;
@@ -244,7 +263,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     'today',
   );
   const [levels, setLevels] = useState<BiLevel[]>(['products']);
-  const [days, setDays] = useState<BiDay[]>([]);
+  const [days, setDays] = useState<ReportDay[]>([]);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
@@ -380,46 +399,44 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       ? (['daily'] as const)
       : (['daily', 'revenue', 'events'] as const);
     let updated = 0;
+    let connectionInterrupted = false;
     try {
       for (const date of requestedDates) {
         if (abort.signal.aborted) break;
         setProgress(
           `已更新 ${updated}/${requestedDates.length} 天 · 正在读取 ${date}`,
         );
-        let value: BiDay;
-        try {
-          value = await getBiDay(
-            {
-              date,
-              level: requestedLevels[0],
-              levels: requestedLevels.join(','),
-              appId,
-              media,
-              refresh: refresh || date === yesterday ? '1' : undefined,
-            },
-            abort.signal,
-            (message) => {
-              if (!abort.signal.aborted)
-                setProgress(
-                  `已更新 ${updated}/${requestedDates.length} 天 · ${date} · ${message}`,
-                );
-            },
-          );
-        } catch (e) {
-          if (abort.signal.aborted) throw e;
-          const part = {
-            state: 'missing' as const,
-            rows: [],
-            message: errorText(e),
-          };
-          value = {
+        let value: ReportDay;
+        if (connectionInterrupted) {
+          value = unavailableDay(
             date,
-            level: requestedLevels[0],
-            levels: requestedLevels,
-            daily: part,
-            revenue: part,
-            events: part,
-          };
+            requestedLevels,
+            '报表连接中断，本次未查询该日。连接恢复后可重试。',
+          );
+        } else {
+          try {
+            value = await getBiDay(
+              {
+                date,
+                level: requestedLevels[0],
+                levels: requestedLevels.join(','),
+                appId,
+                media,
+                refresh: refresh || date === yesterday ? '1' : undefined,
+              },
+              abort.signal,
+              (message) => {
+                if (!abort.signal.aborted)
+                  setProgress(
+                    `已更新 ${updated}/${requestedDates.length} 天 · ${date} · ${message}`,
+                  );
+              },
+            );
+          } catch (e) {
+            if (abort.signal.aborted) throw e;
+            connectionInterrupted = e instanceof ReportConnectionError;
+            value = unavailableDay(date, requestedLevels, errorText(e));
+          }
         }
         if (abort.signal.aborted) break;
         const previous = next.get(date);
@@ -600,11 +617,13 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     days.some((day) => day[key].state === 'stale'),
   );
   const issues = days.flatMap((day) =>
-    visibleParts.flatMap((key) =>
-      day[key].message
-        ? [`${day.date} · ${sourceLabels[key]}：${day[key].message}`]
-        : [],
-    ),
+    day.requestError
+      ? [`${day.date} · 报表：${day.requestError}`]
+      : visibleParts.flatMap((key) =>
+          day[key].message
+            ? [`${day.date} · ${sourceLabels[key]}：${day[key].message}`]
+            : [],
+        ),
   );
   const exportCsv = () => {
     const cell = (v: unknown) =>

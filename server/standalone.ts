@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { json } from 'express';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { isMellowSharedRoute } from './common/utils/mellow-sharing';
 import { readCenterRole, designerApiAllowed } from './common/utils/center-role';
 import {
@@ -68,6 +69,22 @@ async function bootstrap(): Promise<void> {
     '/api/growth-decision/bi/standards',
     '/api/growth-decision/bi/metric-library',
   ]);
+  const reportPaths = new Set([
+    '/api/growth-decision/bi/day',
+    '/api/growth-decision/bi/channel-spend',
+    '/api/growth-decision/roas-report',
+  ]);
+  const loopDelay = monitorEventLoopDelay({ resolution: 250 });
+  loopDelay.enable();
+  const loopCheck = setInterval(() => {
+    const delayMs = Math.round(loopDelay.max / 1e6);
+    loopDelay.reset();
+    if (delayMs >= 5000) logger.warn(`决策中心事件循环延迟 ${delayMs}ms`);
+  }, 30000).unref();
+  app.getHttpServer().once('close', () => {
+    clearInterval(loopCheck);
+    loopDelay.disable();
+  });
   const loginJson = json({ limit: '4kb' });
   // Nest detects installed parsers by middleware name, without checking the
   // mount path. Mounting jsonParser directly here suppresses its global parser
@@ -86,17 +103,18 @@ async function bootstrap(): Promise<void> {
     ): Promise<void> => {
       try {
         const path = request.path;
-        if (connectionPaths.has(path)) {
+        const report = reportPaths.has(path);
+        if (report || connectionPaths.has(path)) {
           const start = Date.now();
           response.once('close', () => {
             const elapsed = Date.now() - start;
             if (
-              elapsed >= 5000 ||
+              elapsed >= (report ? 12000 : 5000) ||
               response.statusCode >= 400 ||
               !response.writableFinished
             )
               logger.warn(
-                `连接检查 ${path} · ${response.writableFinished ? response.statusCode : '客户端已断开'} · ${elapsed}ms`,
+                `${report ? '报表请求' : '连接检查'} ${path} · ${response.writableFinished ? response.statusCode : '客户端已断开'} · ${elapsed}ms`,
               );
           });
         }

@@ -15,7 +15,8 @@ type Work = {
   lastRead: number;
   done: boolean;
   deferred: boolean;
-  result: Promise<unknown>;
+  reservationTimer?: NodeJS.Timeout;
+  result?: Promise<unknown>;
 };
 
 const waitMs = 8000;
@@ -37,7 +38,8 @@ export class ReportWaitService {
     const user = centerIdentity.getStore();
     const role = user ? await readCenterRole(user) : undefined;
     const key = JSON.stringify([user, role, personalScopeKey(), kind, query]);
-    const starting = ticket === 'start';
+    const preparing = ticket === 'prepare';
+    const starting = preparing || ticket === 'start';
     let job = starting
       ? [...this.jobs.values()].find((item) => item.key === key && !item.done)
       : this.jobs.get(ticket);
@@ -51,36 +53,51 @@ export class ReportWaitService {
         this.jobs.delete(finished.id);
       }
       const id = randomUUID();
-      const work: Work = {
+      job = {
         id,
         key,
-        progress: '正在读取数据',
+        progress: '已连接报表服务',
         lastRead: Date.now(),
         done: false,
         deferred: false,
-        result: Promise.resolve().then(() =>
-          run((message) => {
-            if (Date.now() - work.lastRead > retentionMs)
-              throw new NotFoundException('已停止等待，请重新查询');
-            work.progress = message;
-          }),
-        ),
       };
-      const finish = () => {
-        work.done = true;
-        if (!work.deferred) {
-          this.jobs.delete(id);
-          return;
-        }
-        // Allow a lost poll response to be read again, without rerunning Doris.
-        setTimeout(() => this.jobs.delete(id), retentionMs).unref();
-      };
-      work.result.then(finish, finish);
-      this.jobs.set(id, work);
-      job = work;
+      this.jobs.set(id, job);
+      if (preparing)
+        job.reservationTimer = setTimeout(
+          () => this.jobs.delete(id),
+          retentionMs,
+        ).unref();
     }
     const current = job;
     current.lastRead = Date.now();
+    // Reserving a ticket never launches Doris. Even a lost first response can
+    // be retried safely. Only a bound poll (or a legacy start) begins work.
+    if (preparing) {
+      current.deferred = true;
+      current.reservationTimer?.refresh();
+      return { pendingReportId: current.id, progress: current.progress };
+    }
+    if (!current.result) {
+      clearTimeout(current.reservationTimer);
+      current.reservationTimer = undefined;
+      current.result = Promise.resolve().then(() =>
+        run((message) => {
+          if (Date.now() - current.lastRead > retentionMs)
+            throw new NotFoundException('已停止等待，请重新查询');
+          current.progress = message;
+        }),
+      );
+      const finish = () => {
+        current.done = true;
+        if (!current.deferred) {
+          this.jobs.delete(current.id);
+          return;
+        }
+        // Allow a lost poll response to be read again, without rerunning Doris.
+        setTimeout(() => this.jobs.delete(current.id), retentionMs).unref();
+      };
+      current.result.then(finish, finish);
+    }
     let timer: NodeJS.Timeout | undefined;
     const pending = new Promise<{ pendingReportId: string; progress: string }>(
       (resolve) => {

@@ -21,33 +21,75 @@ export const getAdjustmentDay = async (
     })
   ).data;
 type PendingReport = { pendingReportId: string; progress: string };
+export class ReportConnectionError extends Error {}
+
+function waitForRetry(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(new axios.CanceledError('报表查询已取消'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, ms);
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+  });
+}
+
 async function readReport<T extends object>(
-  request: AxiosRequestConfig,
+  request: AxiosRequestConfig & { signal?: AbortSignal },
   onProgress?: (message: string) => void,
 ): Promise<T> {
-  let ticket = 'start';
+  let ticket = 'prepare';
+  const delays = [1000, 2500, 5000];
+  let retryUntil = Date.now() + 75000;
   let retries = 0;
   while (true) {
     try {
       const { data } = await axios.request<T | PendingReport>({
         ...request,
         headers: { 'X-Report-Wait': ticket },
-        timeout: 45000,
+        timeout: Math.max(
+          1,
+          Math.min(
+            ticket === 'prepare' ? 10000 : 45000,
+            retryUntil - Date.now(),
+          ),
+        ),
       });
       if (!('pendingReportId' in data)) return data;
       ticket = data.pendingReportId;
       retries = 0;
+      retryUntil = Date.now() + 75000;
       onProgress?.(data.progress);
     } catch (error) {
-      if (request.signal?.aborted || !axios.isAxiosError(error)) throw error;
-      const transient =
-        !error.response || [502, 503, 504].includes(error.response.status);
+      if (
+        request.signal?.aborted ||
+        axios.isCancel(error) ||
+        !axios.isAxiosError(error)
+      )
+        throw error;
+      const status = error.response?.status;
+      const transient = !status || [408, 502, 503, 504].includes(status);
       if (!transient) throw error;
-      // Only retry a known job. A lost poll must never start a second refresh.
-      if (ticket === 'start' || retries >= 1)
-        throw new Error('报表连接中断，请重新查询。已保存的日期可继续使用。');
+      const delay = delays[retries];
+      const reason = status
+        ? `HTTP ${status}`
+        : ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '')
+          ? '请求超时'
+          : '网络连接中断';
+      if (delay === undefined || Date.now() + delay >= retryUntil) {
+        const stage =
+          ticket === 'prepare' ? '连接决策中心失败' : '读取报表结果失败';
+        throw new ReportConnectionError(
+          `${stage}（${reason}）。请检查到决策中心的连接后重试。`,
+        );
+      }
       retries++;
-      onProgress?.('连接中断，正在重新获取查询结果');
+      onProgress?.(`${reason}，正在重连（${retries}/${delays.length}）`);
+      await waitForRetry(delay, request.signal);
     }
   }
 }
