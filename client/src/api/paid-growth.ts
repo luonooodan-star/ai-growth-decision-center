@@ -3,6 +3,7 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import type { RoasReport } from '@shared/roas-report';
 import type { CreativeAnalysisQuery } from '@shared/creative-analysis.interface';
 import type {
+  BiCampaignHistoryQuery,
   BiDay,
   BiPart,
   BiProduct,
@@ -101,6 +102,21 @@ export const getBiDay = (
   readReport<BiDay>(
     {
       url: '/api/growth-decision/bi/day',
+      method: 'get',
+      params: query,
+      signal,
+    },
+    onProgress,
+  );
+
+export const getBiCampaignHistory = (
+  query: BiCampaignHistoryQuery,
+  signal: AbortSignal,
+  onProgress?: (message: string) => void,
+) =>
+  readReport<BiDay[]>(
+    {
+      url: '/api/growth-decision/bi/campaign-history',
       method: 'get',
       params: query,
       signal,

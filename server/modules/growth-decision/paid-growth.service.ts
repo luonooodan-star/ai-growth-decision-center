@@ -9,6 +9,8 @@ import {
 } from '@shared/paid-media-channel';
 import {
   BI_LEVELS,
+  campaignHistoryDates,
+  type BiCampaignHistoryQuery,
   type BiDay,
   type BiPart,
   type BiProduct,
@@ -23,6 +25,13 @@ import { readCenterRole } from '../../common/utils/center-role';
 
 const DAILY = 'bi_ads.ads_paid_acquisition_daily';
 const COHORT = 'bi_ads.ads_paid_acquisition_cohort_metric';
+const dailyMetrics = [
+  'spend',
+  'impressions',
+  'media_clicks',
+  'media_installs',
+  'adjust_installs',
+];
 // Stable source grouping lets BI and adjustment share verified raw cache keys,
 // independent of the order of display columns. Campaign names identify W2A.
 export function paidReportDimensions(
@@ -121,13 +130,7 @@ export class PaidGrowthService {
         ...base,
         dimensions: paidReportDimensions(levels, !designer),
         dataset: DAILY,
-        metrics: [
-          'spend',
-          'impressions',
-          'media_clicks',
-          'media_installs',
-          'adjust_installs',
-        ],
+        metrics: dailyMetrics,
         filters_json: JSON.stringify(filters),
       },
       q.refresh === '1',
@@ -198,6 +201,109 @@ export class PaidGrowthService {
       revenue,
       events,
     };
+  }
+
+  async campaignHistory(q: BiCampaignHistoryQuery): Promise<BiDay[]> {
+    validateBiQuery({
+      date: q.endDate,
+      level: 'campaigns',
+      appId: q.appId,
+      media: q.media,
+    });
+    if (
+      typeof q.appId !== 'string' ||
+      !q.appId ||
+      !q.media ||
+      typeof q.campaignId !== 'string' ||
+      !q.campaignId.trim() ||
+      q.campaignId.length > 256
+    )
+      throw new BadRequestException('请指定产品、渠道和广告系列 ID');
+    const dates = campaignHistoryDates(q.endDate);
+    const username = centerIdentity.getStore();
+    const designer = username
+      ? (await readCenterRole(username)) === 'designer'
+      : false;
+    const filters = {
+      app_id: Number(q.appId),
+      campaign_id: q.campaignId,
+      ...(isFacebookMedia(q.media) ? {} : { media_source: q.media }),
+    };
+    const unsupported: BiPart = { state: 'unsupported', rows: [] };
+    const readRange = (dateField: 'report_date' | 'install_date') => {
+      const daily = dateField === 'report_date';
+      return this.part(
+        {
+          start_date: dates[0],
+          end_date: q.endDate,
+          dataset: daily ? DAILY : COHORT,
+          dimensions: [
+            dateField,
+            ...paidReportDimensions(['campaigns'], daily && !designer),
+          ],
+          metrics: daily ? dailyMetrics : ['metric_value'],
+          filters_json: JSON.stringify(
+            daily
+              ? filters
+              : {
+                  ...filters,
+                  cohort_unit: 'D',
+                  cohort_index: 0,
+                  metric_id: 'revenue',
+                },
+          ),
+        },
+        false,
+        300000,
+        'campaign-history:',
+        false,
+        async (args) => {
+          const result = await this.query(args);
+          const dimensions = args.dimensions as string[];
+          if (
+            result.rows?.some(
+              (row) =>
+                (dimensions.includes(dateField) &&
+                  !dates.includes(String(row[dateField]))) ||
+                (dimensions.includes('campaign_id') &&
+                  String(row.campaign_id) !== q.campaignId) ||
+                (dimensions.includes('app_id') &&
+                  String(row.app_id) !== q.appId),
+            )
+          )
+            throw new Error(
+              'Doris 返回的日期、产品或系列与查询范围不一致，请重试',
+            );
+          return result;
+        },
+      );
+    };
+    const [daily, revenue] = await Promise.all([
+      readRange('report_date'),
+      designer ? unsupported : readRange('install_date'),
+    ]);
+    const forDate = (part: BiPart, field: string, date: string): BiPart => ({
+      ...part,
+      rows: part.rows.filter((row) => row[field] === date),
+    });
+    return dates.map((date) => {
+      const delivery = forDate(daily, 'report_date', date);
+      const channels = ['fresh', 'cached'].includes(delivery.state)
+        ? campaignMediaById(delivery.rows)
+        : undefined;
+      return {
+        date,
+        level: 'campaigns',
+        scopeAppId: Number(q.appId),
+        daily: classifiedMediaPart(delivery, q.media),
+        revenue: classifiedMediaPart(
+          forDate(revenue, 'install_date', date),
+          q.media,
+          channels,
+        ),
+        events: unsupported,
+      };
+    });
   }
 
   /** Lightweight all-channel spend for the adjustment overview; shares the BI day cache. */

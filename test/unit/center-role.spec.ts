@@ -46,6 +46,7 @@ test('designer API allowlist only permits BI reads and personal Doris settings',
     '/api/center/me',
     '/api/center/doris',
     '/api/growth-decision/bi/day',
+    '/api/growth-decision/bi/campaign-history',
     '/api/growth-decision/bi/products/options',
     '/api/growth-decision/bi/standards',
   ])

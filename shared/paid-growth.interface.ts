@@ -50,6 +50,18 @@ export interface BiQuery {
   media?: string;
   refresh?: string;
 }
+export interface BiCampaignHistoryQuery {
+  endDate: string;
+  appId: string;
+  media: string;
+  campaignId: string;
+}
+export function campaignHistoryDates(endDate: string): string[] {
+  const end = Date.parse(endDate);
+  return Array.from({ length: 7 }, (_, i) =>
+    new Date(end - (6 - i) * 86400000).toISOString().slice(0, 10),
+  );
+}
 export interface BiRow {
   key: string;
   appId: number;

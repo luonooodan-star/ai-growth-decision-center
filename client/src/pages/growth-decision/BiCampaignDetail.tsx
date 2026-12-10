@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { BiRow } from '@shared/paid-growth.interface';
+import {
+  campaignHistoryDates,
+  type BiDay,
+  type BiPart,
+  type BiRow,
+} from '@shared/paid-growth.interface';
 import type { MetaAdEntity } from '@shared/api.interface';
 import { biRows } from '@shared/paid-growth';
 import { adsetEvent } from '@shared/meta-targets';
-import { getBiDay } from '@/api/paid-growth';
+import axios from 'axios';
+import { getBiCampaignHistory } from '@/api/paid-growth';
+import { Button } from '@/components/ui/button';
 import { useAuthorization } from '@/components/AuthorizationContext';
 import {
   Dialog,
@@ -22,11 +29,18 @@ import {
   TableCell,
 } from '@/components/ui/table';
 
-interface TrendDay {
-  date: string;
-  row?: BiRow;
-  error?: string;
-  updatedAt?: string;
+const available = (part?: BiPart) =>
+  part?.state === 'fresh' || part?.state === 'cached';
+const readable = (day: BiDay | undefined, designer: boolean) =>
+  available(day?.daily) && (designer || available(day?.revenue));
+const noEvents: BiPart = { rows: [], state: 'unsupported' };
+function preferAvailable(page: BiPart, history: BiPart) {
+  if (available(page)) return page;
+  if (available(history)) return history;
+  return page.updatedAt &&
+    (!history.updatedAt || page.updatedAt > history.updatedAt)
+    ? page
+    : history;
 }
 const display = (value: number | null | undefined) =>
   value == null
@@ -35,12 +49,14 @@ const display = (value: number | null | undefined) =>
 
 export function BiCampaignDetail({
   row,
+  detailDays,
   entities,
   endDate,
   productId,
   onClose,
 }: {
   row: BiRow;
+  detailDays: BiDay[];
   entities: MetaAdEntity[];
   endDate: string;
   productId?: string;
@@ -48,8 +64,41 @@ export function BiCampaignDetail({
 }) {
   const { role } = useAuthorization();
   const designer = role === 'designer';
-  const [trend, setTrend] = useState<TrendDay[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [history, setHistory] = useState<BiDay[]>([]);
+  const [error, setError] = useState('');
+  const [progress, setProgress] = useState('');
+  const [attempt, retry] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const dates = useMemo(() => campaignHistoryDates(endDate), [endDate]);
+  const pageDays = useMemo(() => {
+    const select = (part: BiPart): BiPart => ({
+      ...part,
+      rows: part.rows.filter(
+        (raw) =>
+          String(raw.app_id) === String(row.appId) &&
+          String(raw.campaign_id) === row.campaignId &&
+          raw.media_source === row.media,
+      ),
+    });
+    return new Map(
+      detailDays
+        .filter((day) => dates.includes(day.date))
+        .map((day) => [
+          day.date,
+          {
+            ...day,
+            level: 'campaigns' as const,
+            levels: undefined,
+            daily: select(day.daily),
+            revenue: designer ? noEvents : select(day.revenue),
+            events: noEvents,
+          },
+        ]),
+    );
+  }, [detailDays, dates, row.appId, row.campaignId, row.media, designer]);
+  const needsHistory = dates.some(
+    (date) => !readable(pageDays.get(date), designer),
+  );
   const matching = useMemo(
     () =>
       row.media.toLowerCase() === 'facebook'
@@ -59,49 +108,66 @@ export function BiCampaignDetail({
   );
   const accounts = [...new Set(matching.map((e) => e.accountId))];
   useEffect(() => {
+    if (!needsHistory || !row.campaignId) return;
     const abort = new AbortController();
-    void (async () => {
-      for (let i = 6; i >= 0; i--) {
-        const date = new Date(Date.parse(endDate) - i * 86400000)
-          .toISOString()
-          .slice(0, 10);
-        let item: TrendDay;
-        try {
-          const day = await getBiDay(
-            {
-              date,
-              level: 'campaigns',
-              appId: String(row.appId),
-              media: row.media,
-            },
-            abort.signal,
+    setLoading(true);
+    setError('');
+    setProgress('正在读取系列历史');
+    void getBiCampaignHistory(
+      {
+        endDate,
+        appId: String(row.appId),
+        media: row.media,
+        campaignId: row.campaignId,
+      },
+      abort.signal,
+      (message) => {
+        if (!abort.signal.aborted) setProgress(message);
+      },
+    )
+      .then((days) => {
+        if (!abort.signal.aborted) setHistory(days);
+      })
+      .catch((e: unknown) => {
+        if (!abort.signal.aborted)
+          setError(
+            axios.isAxiosError(e)
+              ? String(e.response?.data?.message || e.message)
+              : e instanceof Error
+                ? e.message
+                : '系列历史读取失败',
           );
-          item = {
-            date,
-            row: biRows([day]).find(
-              (r) =>
-                r.campaignId === row.campaignId &&
-                r.appId === row.appId &&
-                r.media === row.media,
-            ),
-            updatedAt: day.daily.updatedAt,
-            error:
-              [day.daily, day.revenue]
-                .filter((p) => ['missing', 'stale'].includes(p.state))
-                .map((p) => p.message || '数据缺失或缓存过期')
-                .join('；') || undefined,
-          };
-        } catch (e) {
-          if (abort.signal.aborted) return;
-          item = { date, error: e instanceof Error ? e.message : '读取失败' };
-        }
-        if (abort.signal.aborted) return;
-        setTrend((previous) => [...previous, item]);
-      }
-      if (!abort.signal.aborted) setLoading(false);
-    })();
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setLoading(false);
+      });
     return () => abort.abort();
-  }, [row.appId, row.media, row.campaignId, endDate]);
+  }, [row.appId, row.media, row.campaignId, endDate, needsHistory, attempt]);
+  const trend = dates.map((date) => {
+    const page = pageDays.get(date);
+    const fetched = history.find((day) => day.date === date);
+    const day =
+      page && fetched
+        ? {
+            ...page,
+            daily: preferAvailable(page.daily, fetched.daily),
+            revenue: preferAvailable(page.revenue, fetched.revenue),
+          }
+        : page || fetched;
+    const parts = designer ? [day?.daily] : [day?.daily, day?.revenue];
+    return {
+      date,
+      ready: readable(day, designer),
+      row: day && biRows([day])[0],
+      updatedAt: day?.daily.updatedAt,
+      error: parts
+        .filter((p) => p && !available(p) && p.state !== 'unsupported')
+        .map((p) => p?.message || '数据缺失或缓存过期')
+        .join('；'),
+      pending: !day || (!designer && day.revenue.state === 'unsupported'),
+    };
+  });
+  const ready = trend.filter((day) => day.ready).length;
   return (
     <Dialog
       open
@@ -151,10 +217,26 @@ export function BiCampaignDetail({
           </div>
         )}
         <p className="text-xs text-slate-500">
-          截止 {endDate} 的近 7 天，按日串行读取并复用服务端缓存。空值不当作 0。
+          截至 {endDate} · 已读取 {ready}/7 天。
           {!designer && 'D0 为抓取时已入库数据。'}
-          {loading ? `已返回 ${trend.length}/7 天…` : ''}
+          {needsHistory && loading && progress}
         </p>
+        {needsHistory && error && (
+          <p role="alert" className="text-sm text-amber-800">
+            {error}
+          </p>
+        )}
+        {needsHistory &&
+          !loading &&
+          (error || (history.length > 0 && ready < 7)) && (
+            <Button
+              className="w-fit"
+              variant="outline"
+              onClick={() => retry((n) => n + 1)}
+            >
+              重试系列历史
+            </Button>
+          )}
         <Table containerClassName="max-h-80 overflow-auto">
           <TableHeader className="sticky top-0 bg-slate-50">
             <TableRow>
@@ -187,15 +269,19 @@ export function BiCampaignDetail({
                   ))}
                 <TableCell className="max-w-56 whitespace-normal text-xs text-slate-500">
                   {d.error ||
-                    (!d.row
-                      ? '当日未返回该系列记录'
-                      : designer
-                        ? d.row.spend === null
-                          ? '投放数据未返回'
-                          : '已返回'
-                        : d.row.missingDays
-                          ? '部分指标未返回'
-                          : '已返回')}
+                    (d.pending
+                      ? loading && needsHistory
+                        ? '等待读取'
+                        : '历史未取得'
+                      : !d.row
+                        ? '当日未返回该系列记录'
+                        : designer
+                          ? d.row.spend === null
+                            ? '投放数据未返回'
+                            : '已返回'
+                          : d.row.missingDays
+                            ? '部分指标未返回'
+                            : '已返回')}
                   {d.updatedAt && (
                     <span className="block">
                       {new Date(d.updatedAt).toLocaleString('zh-CN')}

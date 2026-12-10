@@ -30,7 +30,7 @@ export class ReportWaitService {
   // header still receive the original response in one request.
   async read<T>(
     ticket: string | undefined,
-    kind: 'day' | 'channel-spend' | 'roas',
+    kind: 'day' | 'campaign-history' | 'channel-spend' | 'roas',
     query: object,
     run: (progress?: (message: string) => void) => Promise<T>,
   ) {

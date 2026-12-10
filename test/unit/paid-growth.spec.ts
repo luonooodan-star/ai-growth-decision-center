@@ -350,6 +350,145 @@ describe('BI persistence and product registration', () => {
       { queryMetric } as unknown as GrowthDataFetchService,
       new GrowthDecisionService(db),
     );
+  test('campaign history uses a single scoped week per source, reuses cached results and preserves missing days and zero D0', async () => {
+    const q = {
+      appId: '3',
+      campaignId: '7708966031700033557',
+      media: 'tiktok',
+      endDate: '2026-12-10',
+    };
+    const query = jest.fn(async (args: Record<string, unknown>) => {
+      const cohort =
+        args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric';
+      const dims = args.dimensions as string[];
+      expect(args).toMatchObject({
+        start_date: '2026-12-04',
+        end_date: q.endDate,
+      });
+      expect(JSON.parse(String(args.filters_json))).toEqual({
+        app_id: 3,
+        campaign_id: q.campaignId,
+        media_source: q.media,
+        ...(cohort
+          ? { cohort_unit: 'D', cohort_index: 0, metric_id: 'revenue' }
+          : {}),
+      });
+      const values = cohort
+        ? { metric_value: 0 }
+        : {
+            spend: 48.39,
+            adjust_installs: 23,
+            impressions: 1000,
+            media_clicks: 10,
+            media_installs: 25,
+          };
+      if (!dims.length) return { rows: [values] };
+      return {
+        rows: [
+          {
+            ...values,
+            app_id: 3,
+            app_name: 'Mellow',
+            campaign_id: q.campaignId,
+            campaign_name: 'Test',
+            media_source: q.media,
+            [cohort ? 'install_date' : 'report_date']: '2026-12-04',
+          },
+        ],
+      };
+    });
+    const bi = service(query);
+    const result = await bi.campaignHistory(q);
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(result).toHaveLength(7);
+    expect(biRows([result[0]])[0]).toMatchObject({
+      campaignId: q.campaignId,
+      spend: 48.39,
+      installs: 23,
+      d0Roas: 0,
+    });
+    expect(biRows([result[6]])).toEqual([]);
+    expect((await bi.campaignHistory(q))[0].revenue.state).toBe('cached');
+    expect(query).toHaveBeenCalledTimes(4);
+    await expect(
+      bi.campaignHistory({ ...q, campaignId: '' }),
+    ).rejects.toThrow();
+  });
+  test('campaign history classifies W2A per day and rejects out-of-scope rows', async () => {
+    const q = {
+      appId: '11',
+      campaignId: '41',
+      media: 'facebook_web',
+      endDate: '2026-12-10',
+    };
+    const bi = service(jest.fn());
+    const source = jest.spyOn(bi, 'part').mockImplementation(async (args) => {
+      const daily = args.dataset === 'bi_ads.ads_paid_acquisition_daily';
+      return {
+        state: 'fresh',
+        rows: ['2026-12-09', '2026-12-10'].map((date, i) => ({
+          ...dimension,
+          campaign_id: q.campaignId,
+          campaign_name: daily && i === 0 ? 'W2A old' : 'install',
+          [daily ? 'report_date' : 'install_date']: date,
+          ...(daily ? { spend: 10 } : { metric_value: 2 }),
+        })),
+      };
+    });
+    const history = await bi.campaignHistory(q);
+    expect(history[5].revenue.rows[0].media_source).toBe('facebook_web');
+    expect(history[6].revenue.rows).toEqual([]);
+    source.mockRestore();
+    const query = jest.fn(async (args: Record<string, unknown>) => ({
+      rows: (args.dimensions as string[]).length
+        ? [{ ...dimension, campaign_id: 'other', report_date: q.endDate }]
+        : [],
+    }));
+    const scoped = service(query);
+    expect((await scoped.campaignHistory(q))[6].daily).toMatchObject({
+      state: 'missing',
+      rows: [],
+      message: expect.stringContaining('查询范围不一致'),
+    });
+    query.mockResolvedValue({ rows: [] });
+    expect((await scoped.campaignHistory(q))[6].daily.state).toBe('fresh');
+  });
+  test('designer campaign history reads only delivery, even with operator revenue cached', async () => {
+    const query = jest.fn(async () => ({ rows: [] }));
+    const bi = service(query);
+    const q = {
+      appId: '3',
+      media: 'tiktok',
+      campaignId: '42',
+      endDate: '2026-12-10',
+    };
+    await bi.campaignHistory(q);
+    query.mockClear();
+    const role = jest
+      .spyOn(centerRoles, 'readCenterRole')
+      .mockResolvedValue('designer');
+    try {
+      const history = await centerIdentity.run('zxy', () =>
+        bi.campaignHistory(q),
+      );
+      expect(
+        history.every(
+          (day) =>
+            day.revenue.state === 'unsupported' &&
+            day.revenue.rows.length === 0,
+        ),
+      ).toBe(true);
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dataset: 'bi_ads.ads_paid_acquisition_daily',
+        }),
+        4000,
+      );
+    } finally {
+      role.mockRestore();
+    }
+  });
   test.each(['zxy', 'cz'])(
     'designer %s never queries cohort or returns cached revenue',
     async (username) => {

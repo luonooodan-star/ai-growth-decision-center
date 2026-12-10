@@ -1,6 +1,9 @@
 import { ReportWaitService } from './report-wait.service';
 import { Controller, Get, Headers, Post, Query } from '@nestjs/common';
-import type { BiQuery } from '@shared/paid-growth.interface';
+import type {
+  BiCampaignHistoryQuery,
+  BiQuery,
+} from '@shared/paid-growth.interface';
 import { PaidGrowthService } from './paid-growth.service';
 import { LocalDatabaseService } from '@server/database/local-database.service';
 import type { MetricStandardProduct } from '@shared/metric-signals';
@@ -27,6 +30,14 @@ export class PaidGrowthController {
   ) {
     return this.waits.read(ticket, 'day', query, (progress) =>
       this.service.day(query, progress),
+    );
+  }
+  @Get('campaign-history') campaignHistory(
+    @Query() query: BiCampaignHistoryQuery,
+    @Headers('x-report-wait') ticket?: string,
+  ) {
+    return this.waits.read(ticket, 'campaign-history', query, () =>
+      this.service.campaignHistory(query),
     );
   }
   @Get('channel-spend') channelSpend(

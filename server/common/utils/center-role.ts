@@ -36,6 +36,7 @@ export function designerApiAllowed(method: string, path: string): boolean {
     [
       '/api/center/me',
       '/api/growth-decision/bi/day',
+      '/api/growth-decision/bi/campaign-history',
       '/api/growth-decision/bi/channel-spend',
       '/api/growth-decision/bi/products',
       '/api/growth-decision/bi/products/options',

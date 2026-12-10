@@ -71,6 +71,7 @@ async function bootstrap(): Promise<void> {
   ]);
   const reportPaths = new Set([
     '/api/growth-decision/bi/day',
+    '/api/growth-decision/bi/campaign-history',
     '/api/growth-decision/bi/channel-spend',
     '/api/growth-decision/roas-report',
   ]);

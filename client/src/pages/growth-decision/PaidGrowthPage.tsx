@@ -1267,8 +1267,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       </section>
       {active && selectedCampaign && (
         <BiCampaignDetail
-          key={`${selectedCampaign.appId}:${selectedCampaign.media}:${selectedCampaign.campaignId}`}
+          key={`${selectedCampaign.appId}:${selectedCampaign.media}:${selectedCampaign.campaignId}:${days.at(-1)?.date}:${role}`}
           row={selectedCampaign}
+          detailDays={days}
           entities={metaEntities}
           endDate={days.at(-1)?.date || format(end, 'yyyy-MM-dd')}
           productId={
