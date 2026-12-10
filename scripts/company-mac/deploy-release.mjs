@@ -1,7 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+  statfsSync,
+} from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pruneOldBuilds } from './storage-maintenance.mjs';
 import {
   activateRelease,
   releaseDirectory,
@@ -102,8 +109,22 @@ try {
     };
     const previous = await activateRelease(root, next, { restart, healthy });
     console.log(
-      `发布成功：${id}。上个版本：${previous?.id || 'legacy'}。旧发布目录保留，可回退；未修改 Meta 工具。`,
+      `发布成功：${id}。上个版本：${previous?.id || 'legacy'}。回退版本已保留。`,
     );
+    try {
+      const available = () => {
+        const disk = statfsSync(runtime);
+        return disk.bavail * disk.bsize;
+      };
+      const before = available();
+      const count = pruneOldBuilds(root);
+      const delta = ((available() - before) / 1048576).toFixed(1);
+      console.log(
+        `已清理 ${count} 项旧版本构建文件；磁盘可用空间变化 ${delta} MiB。`,
+      );
+    } catch (error) {
+      console.warn(`发布已成功，旧构建清理未完成：${error.message}`);
+    }
   }
 } finally {
   rmdirSync(lock);

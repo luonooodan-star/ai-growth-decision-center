@@ -136,7 +136,9 @@ export class LocalDatabaseService implements OnModuleDestroy {
     chmodSync(file, 0o600);
     this.personalDatabases.set(scope, db);
     try {
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+      db.exec(
+        'PRAGMA busy_timeout = 500; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;',
+      );
       this.initializeSchema();
       // No legacy products, account IDs, snapshots or samples are copied.
       for (const job of this.listAdjustmentJobs())
@@ -172,7 +174,9 @@ export class LocalDatabaseService implements OnModuleDestroy {
     mkdirSync(dirname(databasePath), { recursive: true });
     this.systemDatabase = new DatabaseSync(databasePath);
     personalDataIdentity.exit(() => {
-      this.systemDatabase.exec('PRAGMA journal_mode = WAL;');
+      this.systemDatabase.exec(
+        'PRAGMA busy_timeout = 500; PRAGMA journal_mode = WAL;',
+      );
       this.systemDatabase.exec('PRAGMA foreign_keys = ON;');
       this.initializeSchema();
       this.seedWingslite();

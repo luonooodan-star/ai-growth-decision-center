@@ -27,7 +27,12 @@ export class BiCacheStore {
     // Uses the growth_bi_cache_age expression index. Retain recent detailed
     // entries regardless of row count or payload size.
     this.prune = database.prepare(
-      `DELETE FROM growth_bi_cache WHERE julianday(json_extract(payload, '$.updatedAt')) < julianday('now', '-90 days')`,
+      `DELETE FROM growth_bi_cache WHERE rowid IN (
+        SELECT rowid FROM growth_bi_cache
+        WHERE julianday(json_extract(payload, '$.updatedAt')) < julianday('now', '-90 days')
+          AND instr(cache_key, ':daily-report-registry:') = 0
+        LIMIT 16
+      )`,
     );
     this.channelKey = scope + ':paid-buyer-channels:v1';
   }
