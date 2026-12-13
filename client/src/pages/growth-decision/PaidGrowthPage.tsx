@@ -31,6 +31,7 @@ import { biMetricSignal } from '@shared/metric-signals';
 import { useBiStandards } from './BiStandards';
 import {
   BI_LEVELS,
+  BI_SOURCES,
   type BiDay,
   type BiLevel,
   type BiProduct,
@@ -395,9 +396,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     );
     const failures: string[] = [];
     const next = new Map((sameScope ? days : []).map((day) => [day.date, day]));
-    const parts = designer
-      ? (['daily'] as const)
-      : (['daily', 'revenue', 'events'] as const);
+    const parts = designer ? (['daily'] as const) : BI_SOURCES;
     let updated = 0;
     let connectionInterrupted = false;
     try {
@@ -407,6 +406,13 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           `已更新 ${updated}/${requestedDates.length} 天 · 正在读取 ${date}`,
         );
         let value: ReportDay;
+        const previous = next.get(date);
+        const retryParts =
+          retryOnly && previous
+            ? parts.filter((part) =>
+                ['missing', 'stale'].includes(previous[part].state),
+              )
+            : undefined;
         if (connectionInterrupted) {
           value = unavailableDay(
             date,
@@ -423,6 +429,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                 appId,
                 media,
                 refresh: refresh || date === yesterday ? '1' : undefined,
+                retryParts: retryParts?.length
+                  ? retryParts.join(',')
+                  : undefined,
               },
               abort.signal,
               (message) => {
@@ -439,7 +448,13 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           }
         }
         if (abort.signal.aborted) break;
-        const previous = next.get(date);
+        // A transport failure on a targeted retry gives no new information
+        // about the sources already verified in this same page scope.
+        if (connectionInterrupted && retryParts && previous) {
+          for (const part of parts) {
+            if (!retryParts.includes(part)) value[part] = previous[part];
+          }
+        }
         const failed = parts.filter((part) =>
           ['missing', 'stale'].includes(value[part].state),
         );
@@ -610,11 +625,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     .filter(Boolean)
     .sort()[0];
   const sourceLabels = { daily: '投放', revenue: 'D0 收入', events: 'D0 事件' };
-  const visibleParts = designer
-    ? (['daily'] as const)
-    : (['daily', 'revenue', 'events'] as const);
+  const visibleParts = designer ? (['daily'] as const) : BI_SOURCES;
   const staleSources = visibleParts.filter((key) =>
     days.some((day) => day[key].state === 'stale'),
+  );
+  const failedSources = visibleParts.filter((key) =>
+    days.some(
+      (day) =>
+        failedDates.includes(day.date) &&
+        ['missing', 'stale'].includes(day[key].state),
+    ),
   );
   const issues = days.flatMap((day) =>
     day.requestError
@@ -925,6 +945,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           }
         >
           {failedDates.length} 天有指标未更新，点击重试
+          {failedSources.length
+            ? `（${failedSources.map((key) => sourceLabels[key]).join('、')}）`
+            : ''}
         </Button>
       )}
       {loadedScope && loadedScope !== queryScope && (

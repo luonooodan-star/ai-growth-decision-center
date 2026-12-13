@@ -1,4 +1,7 @@
-import { completeBiQuery } from '@server/modules/growth-decision/paid-growth-query';
+import {
+  completeBiQuery,
+  optimizerReportDimensions,
+} from '@server/modules/growth-decision/paid-growth-query';
 import { personalDataIdentity } from '@server/common/utils/personal-doris';
 import * as credentials from '@server/common/utils/personal-doris';
 import { DorisQueryGate } from '@server/modules/growth-decision/doris-query-gate';
@@ -136,6 +139,147 @@ test('a single cache miss reads only the missing metric', async () => {
       'revenue_events',
     );
 });
+test('retrying D0 events keeps successful snapshots past the TTL and forces only the failed source', async () => {
+  const { service, setMode, queryMetric } = fixture();
+  setMode('bad');
+  const first = await service.day(request);
+  expect(first.events.state).toBe('missing');
+  setMode('normal');
+  queryMetric.mockClear();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 600000);
+  try {
+    const next = await service.day({
+      ...request,
+      refresh: '1',
+      retryParts: 'events',
+    });
+    expect(next.daily).toEqual({ ...first.daily, state: 'cached' });
+    expect(next.revenue).toEqual({ ...first.revenue, state: 'cached' });
+    expect(next.events.state).toBe('fresh');
+    expect(queryMetric).toHaveBeenCalledTimes(2);
+    for (const [q] of queryMetric.mock.calls)
+      expect(JSON.parse(String(q.filters_json)).metric_id).toBe(
+        'revenue_events',
+      );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('all-product all-channel optimizer reports read and verify each source at optimizer granularity', async () => {
+  const { service, queryMetric } = fixture();
+  const scoped = {
+    date: request.date,
+    level: 'optimizers' as const,
+    levels: 'optimizers',
+  };
+  const productIds = [3, 12];
+  queryMetric.mockImplementation(async (q) => {
+    const dims = q.dimensions as string[];
+    const filters = JSON.parse(String(q.filters_json));
+    const grouped = Array.isArray(filters.metric_id);
+    const detail = dims.includes('buyer_alias');
+    expect(dims).toEqual([
+      ...(detail ? optimizerReportDimensions : ['app_id']),
+      ...(grouped ? ['metric_id'] : []),
+    ]);
+    if (detail && !filters.app_id)
+      throw new Error(
+        'Doris 明细查询在新会话中仍失败 · Error executing tool query_metric',
+      );
+    const ids = filters.app_id ? [filters.app_id] : productIds;
+    const metrics = grouped ? filters.metric_id : [filters.metric_id];
+    return {
+      rows: ids.flatMap((app_id: number) =>
+        metrics.map((id?: string) => ({
+          app_id,
+          ...(detail
+            ? {
+                app_name: String(app_id),
+                media_source: 'tiktok',
+                buyer_alias: 'jsa',
+              }
+            : {}),
+          ...(grouped ? { metric_id: id } : {}),
+          ...(id
+            ? { metric_value: id === 'revenue' ? app_id : 1 }
+            : {
+                spend: app_id * 10,
+                impressions: 100,
+                media_clicks: 8,
+                media_installs: 2,
+                adjust_installs: 2,
+              }),
+        })),
+      ),
+    };
+  });
+  const day = await service.day(scoped);
+  for (const source of [day.daily, day.revenue, day.events])
+    expect(source.state).toBe('fresh');
+  expect(biRows([day])).toHaveLength(1);
+  expect(biRows([day])[0]).toMatchObject({
+    spend: 150,
+    revenue: 15,
+    events: 2,
+    d0Roas: 10,
+  });
+  const slices = queryMetric.mock.calls
+    .map(([q]) => JSON.parse(String(q.filters_json)).app_id)
+    .filter(Boolean);
+  expect(new Set(slices)).toEqual(new Set(productIds));
+});
+
+test('optimizer details must agree per product even when the grand total agrees', async () => {
+  const args = {
+    dataset: 'bi_ads.ads_paid_acquisition_daily',
+    dimensions: optimizerReportDimensions,
+    metrics: ['spend'],
+    filters_json: '{}',
+  };
+  const query = jest.fn(async (q: Record<string, unknown>) => ({
+    rows: (q.dimensions as string[]).includes('buyer_alias')
+      ? [
+          { app_id: 3, buyer_alias: 'jsa', spend: 10 },
+          { app_id: 12, buyer_alias: null, spend: 20 },
+        ]
+      : [
+          { app_id: 3, spend: 15 },
+          { app_id: 12, spend: 15 },
+        ],
+  }));
+  await expect(completeBiQuery(query, args)).rejects.toThrow(
+    '明细与汇总不一致',
+  );
+  expect(query).toHaveBeenCalledTimes(2);
+});
+
+test('a refused optimizer request reuses the previous release snapshot as stale without a wide query', async () => {
+  const { service, queryMetric } = fixture();
+  const scoped = { date: request.date, level: 'optimizers' as const };
+  const previous = await service.day(scoped);
+  expect(previous.revenue.state).toBe('fresh');
+  queryMetric.mockClear();
+  queryMetric.mockRejectedValue(
+    new Error('Error executing tool query_metric: permission denied'),
+  );
+  const day = await service.day({
+    ...scoped,
+    levels: 'optimizers',
+    refresh: '1',
+  });
+  expect(day.revenue).toMatchObject({
+    state: 'stale',
+    updatedAt: previous.revenue.updatedAt,
+    rows: previous.revenue.rows,
+  });
+  expect(day.revenue.message).toContain('permission denied');
+  for (const [q] of queryMetric.mock.calls) {
+    expect(q.dimensions).not.toContain('campaign_id');
+    expect(JSON.parse(String(q.filters_json))).not.toHaveProperty('app_id');
+  }
+});
+
 test('a rejected combined query switches both D0 metrics to scalar reads for this day', async () => {
   const { service, setMode, queryMetric } = fixture();
   setMode('refused');

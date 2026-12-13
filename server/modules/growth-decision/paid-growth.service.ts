@@ -9,16 +9,23 @@ import {
 } from '@shared/paid-media-channel';
 import {
   BI_LEVELS,
+  BI_SOURCES,
+  OPTIMIZER_TOTALS_CACHE,
   campaignHistoryDates,
   type BiCampaignHistoryQuery,
   type BiDay,
   type BiPart,
   type BiProduct,
   type BiQuery,
+  type BiSource,
 } from '@shared/paid-growth.interface';
 import { GrowthDataFetchService } from './growth-data-fetch.service';
 import { GrowthDecisionService } from './growth-decision.service';
-import { completeBiQuery, pairedD0Source } from './paid-growth-query';
+import {
+  completeBiQuery,
+  optimizerReportDimensions,
+  pairedD0Source,
+} from './paid-growth-query';
 import { personalScopeKey } from '../../common/utils/personal-doris';
 import { centerIdentity } from '../../common/utils/center-identity';
 import { readCenterRole } from '../../common/utils/center-role';
@@ -114,6 +121,18 @@ export class PaidGrowthService {
       ? (await readCenterRole(username)) === 'designer'
       : false;
     const levels = biQueryLevels(q);
+    const retryParts =
+      typeof q.retryParts === 'string' ? q.retryParts.split(',') : [];
+    if (
+      q.retryParts !== undefined &&
+      (q.refresh !== '1' ||
+        !retryParts.length ||
+        new Set(retryParts).size !== retryParts.length ||
+        retryParts.some(
+          (part) => !BI_SOURCES.some((source) => source === part),
+        ))
+    )
+      throw new BadRequestException('重试指标无效');
     const filters = {
       ...(q.appId ? { app_id: Number(q.appId) } : {}),
       ...(q.media && !isFacebookMedia(q.media)
@@ -122,19 +141,54 @@ export class PaidGrowthService {
     };
     const base = { start_date: q.date, end_date: q.date };
     const dailyOnly = designer || levels.includes('adgroups');
+    // The all-channel optimizer table sums across campaigns. Other views still
+    // need campaign names to identify Facebook Web, including channel filters.
+    const compact =
+      !!q.levels &&
+      !q.media &&
+      levels.includes('optimizers') &&
+      levels.every((level) => level === 'products' || level === 'optimizers');
+    const readPart = async (
+      name: BiSource,
+      args: Record<string, unknown>,
+      source?: Parameters<typeof completeBiQuery>[0],
+    ) => {
+      const reuse = retryParts.length > 0 && !retryParts.includes(name);
+      const result = await this.part(
+        compact
+          ? {
+              ...args,
+              dimensions: optimizerReportDimensions,
+            }
+          : args,
+        q.refresh === '1' && !reuse,
+        reuse ? Infinity : 300000,
+        compact ? OPTIMIZER_TOTALS_CACHE : '',
+        false,
+        source,
+      );
+      if (compact && result.state === 'missing') {
+        // Read previous releases' verified cache without launching a wide query.
+        const previous = await this.part(args, false, 300000, '', true);
+        if (previous.updatedAt)
+          return {
+            ...previous,
+            state: 'stale' as const,
+            message: result.message,
+          };
+      }
+      return result;
+    };
     progress?.(
       dailyOnly ? '正在读取消耗和安装' : '正在读取消耗、安装和 D0 收入及事件',
     );
-    const dailyRequest = this.part(
-      {
-        ...base,
-        dimensions: paidReportDimensions(levels, !designer),
-        dataset: DAILY,
-        metrics: dailyMetrics,
-        filters_json: JSON.stringify(filters),
-      },
-      q.refresh === '1',
-    );
+    const dailyRequest = readPart('daily', {
+      ...base,
+      dimensions: paidReportDimensions(levels, !designer),
+      dataset: DAILY,
+      metrics: dailyMetrics,
+      filters_json: JSON.stringify(filters),
+    });
     // Cohort source has no adgroup dimension. Never read revenue for designers.
     if (dailyOnly) {
       const daily = classifiedMediaPart(await dailyRequest, q.media);
@@ -169,16 +223,13 @@ export class PaidGrowthService {
       cohort_unit: 'D',
     };
     const source = pairedD0Source((args) => this.query(args));
-    const readMetric = (metric_id: string) =>
-      this.part(
+    const readMetric = (metric_id: 'revenue' | 'revenue_events') =>
+      readPart(
+        metric_id === 'revenue' ? 'revenue' : 'events',
         {
           ...cohort,
           filters_json: JSON.stringify({ ...mature, metric_id }),
         },
-        q.refresh === '1',
-        300000,
-        '',
-        false,
         source,
       );
     const [dailyRaw, revenueRaw, eventsRaw] = await Promise.all([

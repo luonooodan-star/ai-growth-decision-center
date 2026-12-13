@@ -10,6 +10,7 @@ import {
   personalScopeKey,
 } from '../../server/common/utils/personal-doris';
 import { roasReportChannels } from '../../shared/roas-report-filters';
+import { OPTIMIZER_TOTALS_CACHE } from '../../shared/paid-growth.interface';
 import { PaidGrowthService } from '../../server/modules/growth-decision/paid-growth.service';
 import { GrowthDecisionService } from '../../server/modules/growth-decision/growth-decision.service';
 const date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
@@ -193,6 +194,24 @@ describe('paid-data optimizer channel memberships', () => {
     expect(
       (await db.getBuyerChannelOptions()).map((r) => [r.buyer, r.channel]),
     ).toEqual([['lzx', 'facebook_web']]);
+  });
+  it('keeps ambiguous optimizer Facebook totals out of the ROAS channel list', async () => {
+    const key = sourceKey().replace(
+      personalScopeKey() + ':',
+      personalScopeKey() + ':' + OPTIMIZER_TOTALS_CACHE,
+    );
+    db.saveBiCache(
+      key,
+      payload([
+        row('jsa', 'Facebook'),
+        row('jsa', 'facebook_web'),
+        row('jsa', 'tiktok'),
+      ]),
+    );
+    expect((await db.getBuyerChannelOptions()).map((r) => r.channel)).toEqual([
+      'facebook_web',
+      'tiktok',
+    ]);
   });
   it('includes optimizer ownership in operator paid-data queries to update associations automatically', async () => {
     const fetcher = {

@@ -4,7 +4,11 @@ import {
   mergeBuyerChannelOptions,
   type BuyerChannelOption,
 } from '@shared/buyer-channel-options';
-import type { BiPart } from '@shared/paid-growth.interface';
+import { normalizePaidMedia } from '@shared/paid-media-channel';
+import {
+  OPTIMIZER_TOTALS_CACHE,
+  type BiPart,
+} from '@shared/paid-growth.interface';
 
 /** Each store and its prepared statements belong to one personal database connection. */
 export class BiCacheStore {
@@ -88,7 +92,15 @@ export class BiCacheStore {
     const date =
       key.match(/"end_date":"(\d{4}-\d{2}-\d{2})"/)?.[1] ||
       String(data.updatedAt || '').slice(0, 10);
-    return mergeBuyerChannelOptions(previous, data.rows, date);
+    // Aggregated Facebook rows can include W2A campaigns. Source membership
+    // for Facebook must come from a read that can distinguish those campaigns.
+    const rows = key.startsWith(this.scope + ':' + OPTIMIZER_TOTALS_CACHE)
+      ? data.rows.filter(
+          (row) =>
+            normalizePaidMedia(String(row.media_source || '')) !== 'facebook',
+        )
+      : data.rows;
+    return mergeBuyerChannelOptions(previous, rows, date);
   }
 
   private saveBuyerChannels(

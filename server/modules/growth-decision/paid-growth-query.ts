@@ -1,7 +1,17 @@
 import type { DorisQueryResult, DorisRow } from './doris-result-normalizer';
-import { queryRejection } from './doris-query-failure';
+import {
+  queryRejection,
+  retryWithNewSession,
+  toolFailure,
+} from './doris-query-failure';
 
 type Query = Record<string, unknown>;
+export const optimizerReportDimensions = [
+  'app_id',
+  'app_name',
+  'media_source',
+  'buyer_alias',
+];
 // Wider detail pages avoid a tree of extra queries for high-cardinality ad data.
 // Older gateways can still silently cap results at 1,000 rows.
 const saturated = (r: DorisQueryResult, limit = 1000) =>
@@ -103,6 +113,14 @@ export async function completeBiQuery(
       if (Date.now() > deadline)
         throw new Error('本次查询超过两分钟，请缩小产品 / 渠道范围后重试');
       return await query({ ...q, limit });
+    } catch (error) {
+      if (!(error instanceof Error) || !toolFailure.test(error.message))
+        throw error;
+      const dimensions = q.dimensions as string[];
+      const stage = dimensions.length
+        ? `按 ${dimensions.join(' / ')} 分组`
+        : '核对汇总';
+      throw new Error(`Doris ${stage}时失败 · ${error.message}`);
     } finally {
       const next = waiting.shift();
       if (next) next();
@@ -277,6 +295,38 @@ export async function completeBiQuery(
       '明细达到返回上限且无法安全分片；未发布截断数据，请缩小范围',
     );
   };
+  if (
+    JSON.stringify(args.dimensions) ===
+      JSON.stringify(optimizerReportDimensions) &&
+    (args.dataset === 'bi_ads.ads_paid_acquisition_daily' ||
+      args.dataset === 'bi_ads.ads_paid_acquisition_cohort_metric')
+  ) {
+    const filters = JSON.parse(String(args.filters_json || '{}'));
+    if (!Object.hasOwn(filters, 'app_id')) {
+      // The same control totals can partition a rejected broad detail read.
+      const control = await run({ ...args, dimensions: ['app_id'] }).catch(
+        (error: unknown) => {
+          if (!queryRejection(error)) throw error;
+          return undefined;
+        },
+      );
+      if (control && !saturated(control))
+        return verifiedOptimizerRows(
+          control.rows || [],
+          args.metrics as string[],
+          (appId) =>
+            read(
+              appId === undefined
+                ? args
+                : {
+                    ...args,
+                    filters_json: JSON.stringify({ ...filters, app_id: appId }),
+                  },
+              true,
+            ),
+        );
+    }
+  }
   const before = await run({ ...args, dimensions: [] });
   if (saturated(before) || (before.rows?.length || 0) > 1)
     throw new Error('无法确认汇总口径');
@@ -286,6 +336,59 @@ export async function completeBiQuery(
   else if (rows.length) throw new Error('明细与汇总行数不一致，请重试');
   return rows;
 }
+async function verifiedOptimizerRows(
+  groups: DorisRow[],
+  metrics: string[],
+  read: (appId?: unknown) => Promise<DorisRow[]>,
+): Promise<DorisRow[]> {
+  const buckets = new Map<string, DorisRow[]>();
+  for (const group of groups) {
+    const key = String(group.app_id);
+    if (
+      group.app_id === undefined ||
+      buckets.has(key) ||
+      metrics.some((metric) => !Object.hasOwn(group, metric))
+    )
+      throw new Error('优化师报表的产品汇总不完整或重复');
+    buckets.set(key, []);
+  }
+  let rows: DorisRow[];
+  try {
+    rows = await read();
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      !toolFailure.test(error.message) ||
+      !retryWithNewSession(error) ||
+      !groups.length ||
+      groups.some((group) => !/^\d+$/.test(String(group.app_id)))
+    )
+      throw error;
+    rows = [];
+    for (const group of groups) {
+      const slice = await read(group.app_id).catch((failure: unknown) => {
+        const reason = failure instanceof Error ? failure.message : '查询失败';
+        throw new Error(`产品 ${group.app_id} · ${reason}`);
+      });
+      if (slice.some((row) => String(row.app_id) !== String(group.app_id)))
+        throw new Error('优化师明细超出产品范围');
+      for (const row of slice) rows.push(row);
+    }
+  }
+  for (const row of rows) {
+    const bucket = buckets.get(String(row.app_id));
+    if (!bucket || !Object.hasOwn(row, 'buyer_alias'))
+      throw new Error('优化师明细缺少归属或超出产品范围');
+    bucket.push(row);
+  }
+  for (const group of groups) {
+    const bucket = buckets.get(String(group.app_id))!;
+    if (!bucket.length) throw new Error('优化师明细缺少产品，请重试');
+    reconcile(bucket, group, metrics);
+  }
+  return rows;
+}
+
 function reconcile(rows: DorisRow[], total: DorisRow, metrics: string[]): void {
   for (const key of metrics) {
     if (total[key] == null) continue;

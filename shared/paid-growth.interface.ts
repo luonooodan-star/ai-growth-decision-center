@@ -41,6 +41,9 @@ export interface BiProduct {
   spend: number;
   productId?: string;
 }
+export const BI_SOURCES = ['daily', 'revenue', 'events'] as const;
+export type BiSource = (typeof BI_SOURCES)[number];
+export const OPTIMIZER_TOTALS_CACHE = 'optimizer-totals:';
 export interface BiQuery {
   date: string;
   level: BiLevel;
@@ -49,6 +52,8 @@ export interface BiQuery {
   appId?: string;
   media?: string;
   refresh?: string;
+  /** On a manual retry, only force these failed sources. */
+  retryParts?: string;
 }
 export interface BiCampaignHistoryQuery {
   endDate: string;
