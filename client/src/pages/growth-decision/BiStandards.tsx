@@ -1,36 +1,82 @@
-import { useCallback, useEffect, useState } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   createBiStandardsReader,
+  standardsInterval,
   type StandardsSnapshot,
 } from '@/api/bi-standards';
-import { useReadRecovery } from '@/components/useReadRecovery';
+import type { MetricStandardProduct } from '@shared/metric-signals';
 import { Button } from '@/components/ui/button';
 
-export function useBiStandards(active: boolean) {
+const StandardsContext = createContext<{
+  snapshot: StandardsSnapshot;
+  refresh: (force?: boolean) => Promise<void>;
+  publish: (products?: MetricStandardProduct[]) => void;
+} | null>(null);
+
+export function BiStandardsProvider({ children }: { children: ReactNode }) {
   const [reader] = useState(createBiStandardsReader);
   const [snapshot, setSnapshot] = useState<StandardsSnapshot>({
     standards: [],
   });
-  const refreshStandards = useCallback(
+  const refresh = useCallback(
     async (force = false) => {
-      if (!active) return;
       const next = await reader.read(force);
       if (next) setSnapshot(next);
     },
-    [active, reader],
+    [reader],
   );
+  const publish = useCallback(
+    (products?: MetricStandardProduct[]) => {
+      setSnapshot(products ? reader.replace(products) : reader.clear());
+    },
+    [reader],
+  );
+  useEffect(() => () => reader.cancel(), [reader]);
+  return (
+    <StandardsContext.Provider value={{ snapshot, refresh, publish }}>
+      {children}
+    </StandardsContext.Provider>
+  );
+}
+
+export function useStandardsCatalog() {
+  const catalog = useContext(StandardsContext);
+  if (!catalog) throw new Error('缺少当前用户的指标上下文');
+  return catalog;
+}
+
+export function useBiStandards(active: boolean) {
+  const { snapshot, refresh: refreshStandards } = useStandardsCatalog();
   useEffect(() => {
     if (!active) return;
-    // Re-entering from the metric library must pick up edits immediately.
-    void refreshStandards(true);
-    const focus = () => void refreshStandards();
-    window.addEventListener('focus', focus);
-    return () => {
-      window.removeEventListener('focus', focus);
-      reader.cancel();
+    let stopped = false;
+    let timer: number | undefined;
+    const check = async () => {
+      window.clearTimeout(timer);
+      if (document.hidden || navigator.onLine === false) return;
+      await refreshStandards();
+      if (!stopped) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(check, standardsInterval);
+      }
     };
-  }, [active, reader, refreshStandards]);
-  useReadRecovery(active && snapshot.retryable === true, refreshStandards);
+    void check();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('online', check);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('online', check);
+    };
+  }, [active, refreshStandards]);
   const standardsNotice = active && snapshot.warning && (
     <div
       role="status"

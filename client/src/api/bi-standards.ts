@@ -5,7 +5,6 @@ export type StandardsSnapshot = {
   standards: MetricStandardProduct[];
   updatedAt?: number;
   warning?: string;
-  retryable?: boolean;
 };
 
 export function temporaryReadError(error: unknown) {
@@ -25,35 +24,34 @@ export async function fetchMetricCatalog<T extends MetricStandardProduct>(
   path: string,
   signal: AbortSignal,
 ): Promise<T[]> {
-  const request = async () => {
-    const { data } = await axios.get<T[]>(path, { signal, timeout: 15000 });
-    if (!Array.isArray(data)) throw new Error('指标标准返回格式异常');
-    return data;
-  };
-  try {
-    return await request();
-  } catch (error) {
-    if (signal.aborted || !temporaryReadError(error)) throw error;
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    if (signal.aborted) throw error;
-    return request();
-  }
+  const { data } = await axios.get<T[]>(path, { signal, timeout: 4000 });
+  if (
+    !Array.isArray(data) ||
+    !data.every(
+      (product) =>
+        product &&
+        typeof product.channel === 'string' &&
+        Array.isArray(product.metrics) &&
+        product.metrics.every(
+          (metric) => metric && typeof metric.key === 'string',
+        ),
+    )
+  )
+    throw new Error('指标标准返回格式异常');
+  return data;
 }
 
-// One instance per mounted page, never persisted or shared between sessions.
+export const standardsInterval = 5 * 60000;
+
+// One in-memory snapshot per authenticated workspace, shared across report pages.
 export function createBiStandardsReader() {
+  let nextRead = 0;
   let current: StandardsSnapshot = { standards: [] };
   let pending: Promise<StandardsSnapshot | undefined> | undefined;
   let controller: AbortController | undefined;
   function read(force = false): Promise<StandardsSnapshot | undefined> {
     if (pending) return pending;
-    if (
-      !force &&
-      !current.warning &&
-      current.updatedAt !== undefined &&
-      Date.now() - current.updatedAt < 30000
-    )
-      return Promise.resolve(current);
+    if (!force && Date.now() < nextRead) return Promise.resolve(current);
     const abort = new AbortController();
     controller = abort;
     pending = fetchMetricCatalog<MetricStandardProduct>(
@@ -63,11 +61,13 @@ export function createBiStandardsReader() {
       .then(
         (standards) => {
           if (abort.signal.aborted) return;
+          nextRead = Date.now() + standardsInterval;
           current = { standards, updatedAt: Date.now() };
           return current;
         },
         (error: unknown) => {
           if (abort.signal.aborted) return;
+          nextRead = Date.now() + standardsInterval;
           const transient = temporaryReadError(error);
           const denied =
             axios.isAxiosError(error) &&
@@ -84,7 +84,6 @@ export function createBiStandardsReader() {
               : '暂不判断是否达标，投放数据仍可查看。';
           current = {
             ...current,
-            retryable: transient,
             warning: reason + '，' + fallback,
           };
           return current;
@@ -98,12 +97,36 @@ export function createBiStandardsReader() {
       });
     return pending;
   }
+  function cancel() {
+    controller?.abort();
+    controller = undefined;
+    pending = undefined;
+  }
   return {
     read,
-    cancel() {
-      controller?.abort();
-      controller = undefined;
-      pending = undefined;
+    cancel,
+    replace(products: MetricStandardProduct[]) {
+      cancel();
+      nextRead = Date.now() + standardsInterval;
+      current = {
+        standards: products.map(
+          ({ id, name, channel, dorisAppId, metrics }) => ({
+            id,
+            name,
+            channel,
+            dorisAppId,
+            metrics,
+          }),
+        ),
+        updatedAt: Date.now(),
+      };
+      return current;
+    },
+    clear() {
+      cancel();
+      nextRead = 0;
+      current = { standards: [] };
+      return current;
     },
   };
 }

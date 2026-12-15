@@ -641,7 +641,7 @@ export class PaidGrowthService {
     );
     if (part.state === 'missing' || part.state === 'stale')
       throw new BadRequestException(part.message || '产品发现失败，请稍后重试');
-    const catalog = this.database.listProducts();
+    const catalog = this.database.listBiProducts();
     const products = part.rows
       .filter((r) => Number(r.app_id) > 0 && r.app_name && r.media_source)
       .map((row) => {
@@ -696,7 +696,7 @@ export class PaidGrowthService {
 
   /** Dropdown metadata is local/cached; opening the page never starts Doris work. */
   async productOptions(): Promise<BiProduct[]> {
-    const catalog = this.database.listMetricStandards();
+    const catalog = this.database.listBiProducts();
     const result = new Map<string, BiProduct>();
     for (const product of catalog) {
       if (!product.dorisAppId) continue;

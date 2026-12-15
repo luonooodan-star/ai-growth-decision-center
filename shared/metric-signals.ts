@@ -12,24 +12,33 @@ export interface MetricSignal {
   label: string;
   standard?: number;
 }
+// Only an unambiguous product/channel pair may supply a standard.
+export function indexStandards(products: MetricStandardProduct[]) {
+  const index = new Map<string, MetricStandardProduct | undefined>();
+  const key = (id: number, channel: string) =>
+    String(id) + ':' + channel.toLowerCase();
+  for (const product of products) {
+    if (!product.dorisAppId) continue;
+    const id = key(product.dorisAppId, product.channel);
+    index.set(id, index.has(id) ? undefined : product);
+  }
+  return (appId: number, media: string) => index.get(key(appId, media));
+}
 export function biMetricSignal(
   row: BiRow,
   key: keyof BiRow,
-  products: MetricStandardProduct[],
+  products: MetricStandardProduct[] | ReturnType<typeof indexStandards>,
 ): MetricSignal {
   const metricKey = { d0Roas: 'd0_roas', cpi: 'cpi', cpm: 'ecpm' }[
     key as string
   ];
   if (!metricKey) return { state: 'unknown', label: '未配置唯一产品/渠道标准' };
-  const matches = products.filter(
-    (p) =>
-      p.dorisAppId === row.appId &&
-      p.channel.toLowerCase() === row.media.toLowerCase(),
-  );
-  const metric: GrowthMetricDefinition | undefined =
-    matches.length === 1
-      ? matches[0].metrics.find((m) => m.key === metricKey)
-      : undefined;
+  const lookup =
+    typeof products === 'function' ? products : indexStandards(products);
+  const metric: GrowthMetricDefinition | undefined = lookup(
+    row.appId,
+    row.media,
+  )?.metrics.find((m) => m.key === metricKey);
   const value = row[key];
   if (
     !metric ||

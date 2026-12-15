@@ -306,6 +306,34 @@ export class LocalDatabaseService implements OnModuleDestroy {
       .map((row) => this.parsePayload<MetaAdEntity>(row.payload));
   }
 
+  // Filters are required to run the report even if metric definitions are unavailable.
+  listBiProducts() {
+    const products = new Map<string, Omit<MetricStandardProduct, 'metrics'>>();
+    const databases = new Set([this.systemDatabase, this.database]);
+    for (const db of databases) {
+      const rows = db
+        .prepare(
+          `
+        SELECT id, name, json_extract(payload, '$.channel') AS channel,
+          json_extract(payload, '$.dorisAppId') AS app_id
+        FROM growth_product WHERE json_valid(payload) ORDER BY updated_at DESC
+      `,
+        )
+        .all();
+      for (const row of rows) {
+        const id = String(row.id);
+        if (products.has(id) || typeof row.channel !== 'string') continue;
+        products.set(id, {
+          id,
+          name: String(row.name),
+          channel: row.channel,
+          dorisAppId: row.app_id == null ? undefined : Number(row.app_id),
+        });
+      }
+    }
+    return [...products.values()];
+  }
+
   /** Read the BI catalog without hydrating accounts, knowledge or campaign
    * rules, or inserting shared products into the user's database on a GET. */
   listMetricStandards(): MetricStandardProduct[] {

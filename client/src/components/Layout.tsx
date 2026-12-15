@@ -25,6 +25,7 @@ import {
 import axios from 'axios';
 import { isCenterSessionError } from '@shared/center-session-error';
 import { temporaryReadError } from '@/api/bi-standards';
+import { BiStandardsProvider } from '@/pages/growth-decision/BiStandards';
 import { useReadRecovery } from './useReadRecovery';
 import TikTokBalanceAlert from './TikTokBalanceAlert';
 import { AuthorizationContext, type Connections } from './AuthorizationContext';
@@ -340,7 +341,7 @@ const Layout = () => {
             location.pathname !== '/authorization' ? (
             <Navigate to="/data" replace />
           ) : (
-            <>
+            <BiStandardsProvider key={paidScope}>
               {(paidActive || openedPaid) && (
                 <div hidden={!paidActive}>
                   <Suspense fallback={pageLoading}>
@@ -353,7 +354,7 @@ const Layout = () => {
                   <Outlet key={paidScope} />
                 </Suspense>
               )}
-            </>
+            </BiStandardsProvider>
           )}
         </main>
       </div>

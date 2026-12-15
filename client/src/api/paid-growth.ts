@@ -164,8 +164,11 @@ export const getBiProducts = async (): Promise<BiProduct[]> =>
     })
   ).data;
 export const getBiProductOptions = async (): Promise<BiProduct[]> =>
-  (await axios.get<BiProduct[]>('/api/growth-decision/bi/products/options'))
-    .data;
+  (
+    await axios.get<BiProduct[]>('/api/growth-decision/bi/products/options', {
+      timeout: 8000,
+    })
+  ).data;
 export const syncBiProducts = async (): Promise<BiProduct[]> =>
   (
     await axios.post<BiProduct[]>(

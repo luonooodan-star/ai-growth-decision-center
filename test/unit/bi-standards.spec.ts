@@ -17,28 +17,28 @@ describe('BI metric standards', () => {
     jest.useRealTimers();
   });
 
-  test('focus, entry and query share one request and one automatic retry on timeout', async () => {
+  test('pages share one request and suppress repeated calls for five minutes after timeout', async () => {
     const get = jest
       .spyOn(axios, 'get')
       .mockRejectedValueOnce(timeout)
       .mockResolvedValue({ data });
     const reader = createBiStandardsReader();
-    const initial = reader.read(true);
+    const initial = reader.read();
     expect(reader.read()).toBe(initial);
-    await jest.advanceTimersByTimeAsync(601);
-    expect((await initial)?.standards).toEqual(data);
-    expect(get).toHaveBeenCalledTimes(2);
+    const failed = await initial;
+    expect(failed?.warning).toContain('暂不判断');
     expect(get).toHaveBeenCalledWith(
       '/api/growth-decision/bi/standards',
-      expect.objectContaining({ timeout: 15000 }),
+      expect.objectContaining({ timeout: 4000 }),
     );
+    await jest.advanceTimersByTimeAsync(299999);
+    expect(await reader.read()).toBe(failed);
+    expect(get).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect((await reader.read())?.standards).toEqual(data);
+    expect(get).toHaveBeenCalledTimes(2);
     await reader.read();
     expect(get).toHaveBeenCalledTimes(2);
-    await reader.read(true);
-    expect(get).toHaveBeenCalledTimes(3);
-    await jest.advanceTimersByTimeAsync(30001);
-    await reader.read();
-    expect(get).toHaveBeenCalledTimes(4);
   });
 
   test('failed refresh marks older standards until recovery without clearing the report', async () => {
@@ -52,10 +52,9 @@ describe('BI metric standards', () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(await next).toEqual({
       ...original,
-      retryable: true,
       warning: expect.stringContaining('上次成功'),
     });
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(2);
     get.mockResolvedValueOnce({ data: [] });
     const recovered = await reader.read(true);
     expect(recovered?.standards).toEqual([]);
@@ -74,7 +73,7 @@ describe('BI metric standards', () => {
       standards: [],
       warning: expect.stringContaining('暂不判断'),
     });
-    expect(get).toHaveBeenCalledTimes(3);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   test.each([401, 403, 409])(
@@ -94,19 +93,21 @@ describe('BI metric standards', () => {
     },
   );
 
-  test('cancelling while waiting to retry cannot replace a newer response', async () => {
-    const get = jest
-      .spyOn(axios, 'get')
-      .mockRejectedValueOnce(timeout)
-      .mockResolvedValue({ data });
+  test('saving new standards invalidates a delayed background response without a reread', async () => {
+    let finish!: (response: { data: typeof data }) => void;
+    const get = jest.spyOn(axios, 'get').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
     const reader = createBiStandardsReader();
     const previous = reader.read();
-    await jest.advanceTimersByTimeAsync(10);
-    reader.cancel();
-    const next = await reader.read(true);
-    await jest.advanceTimersByTimeAsync(1000);
+    const next = reader.replace([{ ...data[0], name: 'edited' }]);
+    finish({ data });
     expect(await previous).toBeUndefined();
     expect(await reader.read()).toBe(next);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(next.standards[0].name).toBe('edited');
+    expect(get).toHaveBeenCalledTimes(1);
   });
 });

@@ -112,7 +112,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     };
     window.addEventListener('focus', onFocus);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void loadChannelCatalog();
+      if (document.visibilityState === 'visible') onFocus();
     }, 60000);
     return () => {
       window.removeEventListener('focus', onFocus);
@@ -160,7 +160,6 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     hourPlatform?: 'android' | 'ios',
   ) => {
     if (hourDate) setHourReport(undefined);
-    if (!behavior) void loadChannelCatalog();
     const controller = new AbortController();
     abort.current = controller;
     setBusy(true);

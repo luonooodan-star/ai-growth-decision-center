@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMetricCatalog, temporaryReadError } from '@/api/bi-standards';
-import { useReadRecovery } from '@/components/useReadRecovery';
+import { useStandardsCatalog } from './BiStandards';
 import type { MetricLibraryProduct } from '@shared/metric-signals';
 import {
   AlertCircle,
@@ -112,11 +112,15 @@ const draftsFromProduct = (product?: MetricLibraryProduct): MetricDrafts => {
 };
 
 const MetricLibraryPage = () => {
-  const [products, setProducts] = useState<MetricLibraryProduct[]>([]);
+  const { publish, snapshot } = useStandardsCatalog();
+  const [products, setProducts] = useState<MetricLibraryProduct[]>(
+    () => snapshot.standards,
+  );
   const [readError, setReadError] = useState('');
-  const [retryable, setRetryable] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
-  const [productId, setProductId] = useState<string>('');
+  const [productId, setProductId] = useState<string>(
+    () => snapshot.standards[0]?.id || '',
+  );
   const [draftsByProduct, setDraftsByProduct] = useState<
     Record<string, MetricDrafts>
   >({});
@@ -129,6 +133,8 @@ const MetricLibraryPage = () => {
     if (inFlight.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
+    setLoading(true);
+    setReadError('');
     try {
       const catalog = await fetchMetricCatalog<MetricLibraryProduct>(
         '/api/growth-decision/bi/metric-library',
@@ -140,14 +146,18 @@ const MetricLibraryPage = () => {
         catalog.some((p) => p.id === current) ? current : catalog[0]?.id || '',
       );
       setReadError('');
-      setRetryable(false);
+      publish(catalog);
     } catch (error) {
       if (controller.signal.aborted) return;
       const temporary = temporaryReadError(error);
-      setRetryable(temporary);
+      if (!temporary) {
+        publish();
+        setProducts([]);
+        setProductId('');
+      }
       setReadError(
         temporary
-          ? '指标库暂时无法读取，页面会自动重试。'
+          ? '指标库暂时无法读取，可手动重试。投放查询可继续使用。'
           : '指标库读取失败，请检查当前登录及访问权限。',
       );
     } finally {
@@ -156,7 +166,7 @@ const MetricLibraryPage = () => {
         setLoading(false);
       }
     }
-  }, []);
+  }, [publish]);
   useEffect(() => {
     void read();
     return () => {
@@ -164,7 +174,6 @@ const MetricLibraryPage = () => {
       inFlight.current = null;
     };
   }, [read]);
-  useReadRecovery(retryable, read);
 
   const product = products.find((item) => item.id === productId);
   const drafts = draftsByProduct[productId] ?? draftsFromProduct(product);
@@ -202,7 +211,7 @@ const MetricLibraryPage = () => {
   };
 
   const saveStandards = async (): Promise<void> => {
-    if (!product || saving) return;
+    if (!product || saving || loading || readError) return;
     setSaving(true);
     setError('');
     setSuccess('');
@@ -219,9 +228,11 @@ const MetricLibraryPage = () => {
         product.id,
         { metrics },
       );
-      setProducts((current) =>
-        current.map((item) => (item.id === updated.id ? updated : item)),
+      const next = products.map((item) =>
+        item.id === updated.id ? updated : item,
       );
+      setProducts(next);
+      publish(next);
       setDraftsByProduct(({ [updated.id]: saved, ...remaining }) => remaining);
       setSuccess('指标标准已保存，下一次 Doris 抓取会按上下界自动比对。');
     } catch (requestError: unknown) {
@@ -235,15 +246,7 @@ const MetricLibraryPage = () => {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex min-h-[70vh] items-center justify-center gap-2 text-sm text-slate-500">
-        <RefreshCw className="size-4 animate-spin" />
-        正在加载指标库
-      </div>
-    );
-  }
-
+  const readOnly = saving || loading || !!readError;
   return (
     <div className="mx-auto max-w-[1540px] px-5 py-8 lg:px-8">
       <section className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
@@ -279,7 +282,7 @@ const MetricLibraryPage = () => {
           </Select>
           <Button
             onClick={() => void saveStandards()}
-            disabled={saving || !product}
+            disabled={readOnly || !product}
           >
             {saving ? (
               <RefreshCw className="size-4 animate-spin" />
@@ -291,11 +294,19 @@ const MetricLibraryPage = () => {
         </div>
       </section>
 
+      {loading && (
+        <p role="status" className="mt-4 text-sm text-slate-500">
+          {products.length
+            ? '已显示上次读取的标准，核对最新值后可编辑。'
+            : '正在读取指标标准…'}
+        </p>
+      )}
       {readError && (
         <Alert className="mt-5">
           <AlertTitle>指标库读取未完成</AlertTitle>
           <AlertDescription>
-            {readError}{' '}
+            {readError}
+            {products.length > 0 && ' 下方为上次读取的标准，暂时只读。'}{' '}
             <Button variant="outline" size="sm" onClick={() => void read()}>
               重试读取
             </Button>
@@ -351,7 +362,7 @@ const MetricLibraryPage = () => {
                   <label className="text-xs font-medium text-slate-600">
                     标准值（{metricUnit(metric)}）
                     <Input
-                      disabled={saving}
+                      disabled={readOnly}
                       className="mt-2"
                       type="number"
                       min="0"
@@ -370,7 +381,7 @@ const MetricLibraryPage = () => {
                   <label className="text-xs font-medium text-slate-600">
                     正常下界（{metricUnit(metric)}）
                     <Input
-                      disabled={saving}
+                      disabled={readOnly}
                       className="mt-2"
                       type="number"
                       min="0"
@@ -389,7 +400,7 @@ const MetricLibraryPage = () => {
                   <label className="text-xs font-medium text-slate-600">
                     正常上界（{metricUnit(metric)}）
                     <Input
-                      disabled={saving}
+                      disabled={readOnly}
                       className="mt-2"
                       type="number"
                       min="0"

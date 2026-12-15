@@ -634,7 +634,14 @@ describe('BI persistence and product registration', () => {
   });
   test('opening product options does not query Doris', async () => {
     const query = jest.fn();
+    const standardRead = jest
+      .spyOn(db, 'listMetricStandards')
+      .mockImplementation(() => {
+        throw new Error('metrics unavailable');
+      });
     expect(await service(query).productOptions()).toEqual([]);
+    expect(standardRead).not.toHaveBeenCalled();
+    standardRead.mockRestore();
     expect(query).not.toHaveBeenCalled();
   });
   test('product options use cached discovery and expose Web without a new Doris query', async () => {

@@ -12,7 +12,8 @@ import {
 } from '@/components/ui/table';
 import type { AdjustmentNode } from '@shared/ad-adjustment.interface';
 import { adjustmentSignal } from '@shared/ad-adjustment';
-import type { MetricStandardProduct } from '@shared/metric-signals';
+import type { indexStandards } from '@shared/metric-signals';
+import type { BiProduct } from '@shared/paid-growth.interface';
 import type {
   MetaAdjustmentChange,
   MetaAdjustmentSnapshot,
@@ -54,13 +55,15 @@ interface Props {
   nodes: AdjustmentNode[];
   dates: string[];
   today: string;
-  standards: MetricStandardProduct[];
+  standardFor: ReturnType<typeof indexStandards>;
+  products: BiProduct[];
 }
 export function AdAdjustmentTable({
   nodes,
   dates,
   today,
-  standards,
+  standardFor,
+  products,
   drafts,
   updateDraft,
   details,
@@ -84,12 +87,12 @@ export function AdAdjustmentTable({
     items.map((node) => {
       const m = node.days[today],
         open = expanded.has(node.key);
-      const products = standards.filter(
-        (p) =>
-          p.dorisAppId === node.appId &&
-          p.channel.toLowerCase() === node.media.toLowerCase(),
-      );
-      const product = products.length === 1 ? products[0] : undefined;
+      const productId =
+        depth === 0
+          ? products.find(
+              (p) => p.appId === node.appId && p.channel === node.media,
+            )?.productId
+          : undefined;
       const background =
         depth === 0
           ? 'bg-white'
@@ -156,10 +159,10 @@ export function AdAdjustmentTable({
                         {node.appName} · {node.media} · 账户 {node.account}
                       </p>
                     )}
-                    {depth === 0 && product && node.campaignId && (
+                    {depth === 0 && productId && node.campaignId && (
                       <Link
                         className="text-blue-600"
-                        to={`/products/${product.id}?campaignId=${encodeURIComponent(node.campaignId)}`}
+                        to={`/products/${productId}?campaignId=${encodeURIComponent(node.campaignId)}`}
                       >
                         进入决策中心 →
                       </Link>
@@ -195,7 +198,7 @@ export function AdAdjustmentTable({
                 {adjustmentMoney(m.revenue)}
               </TableCell>
               {dates.map((date) => {
-                const signal = adjustmentSignal(node, date, standards);
+                const signal = adjustmentSignal(node, date, standardFor);
                 return (
                   <TableCell key={date} className="text-right">
                     <span

@@ -5,7 +5,11 @@ import type {
   AdjustmentNode,
 } from './ad-adjustment.interface';
 import type { BiRawRow } from './paid-growth.interface';
-import type { MetricStandardProduct, MetricSignal } from './metric-signals';
+import {
+  indexStandards,
+  type MetricStandardProduct,
+  type MetricSignal,
+} from './metric-signals';
 import { biNumber } from './paid-growth';
 
 export const adjustmentToday = () =>
@@ -234,19 +238,15 @@ export function adjustmentTree(
 export function adjustmentSignal(
   node: AdjustmentNode,
   date: string,
-  standards: MetricStandardProduct[],
+  standards: MetricStandardProduct[] | ReturnType<typeof indexStandards>,
 ): MetricSignal {
   if (node.days[date]?.stale)
     return { state: 'unknown', label: '数据过期或不完整，暂不判断达标' };
-  const products = standards.filter(
-    (p) =>
-      p.dorisAppId === node.appId &&
-      p.channel.toLowerCase() === node.media.toLowerCase(),
+  const lookup =
+    typeof standards === 'function' ? standards : indexStandards(standards);
+  const metric = lookup(node.appId, node.media)?.metrics.find(
+    (m) => m.key === 'd0_roas',
   );
-  const metric =
-    products.length === 1
-      ? products[0].metrics.find((m) => m.key === 'd0_roas')
-      : undefined;
   if (!metric || !Number.isFinite(metric.standardValue))
     return { state: 'unknown', label: '未配置 D0 ROAS 标准' };
   const standard =

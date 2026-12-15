@@ -27,7 +27,7 @@ import {
   shanghaiCalendarToday,
   type PaidGrowthPreset,
 } from '@shared/paid-growth-dates';
-import { biMetricSignal } from '@shared/metric-signals';
+import { biMetricSignal, indexStandards } from '@shared/metric-signals';
 import { useBiStandards } from './BiStandards';
 import {
   BI_LEVELS,
@@ -335,7 +335,6 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       setError('请选择 1～31 天；大范围请分月查询。');
       return;
     }
-    void refreshStandards();
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
@@ -344,7 +343,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     setNotice('');
     const scope = `${format(range.from, 'yyyy-MM-dd')} ～ ${format(range.to, 'yyyy-MM-dd')} / ${appId} / ${media} / ${requestedLevels.join(',')}`;
     const sameScope = loadedScope === scope;
-    if (!sameScope) setDays([]);
+    if (!sameScope) {
+      setRowLimit(100);
+      setDays([]);
+    }
     const dates = Array.from({ length: dayCount }, (_, i) =>
       format(subDays(range.to, dayCount - i - 1), 'yyyy-MM-dd'),
     );
@@ -393,6 +395,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     const failures: string[] = [];
     const next = new Map((sameScope ? days : []).map((day) => [day.date, day]));
     const parts = designer ? (['daily'] as const) : BI_SOURCES;
+    // Nearby cached responses arrive in bursts. Show the first day promptly,
+    // then coalesce recomputations while still publishing before slow reads finish.
+    let pendingDisplay: number | undefined;
+    const displayDays = () => {
+      pendingDisplay = undefined;
+      if (!abort.signal.aborted)
+        setDays(
+          dates.flatMap((key) => (next.has(key) ? [next.get(key)!] : [])),
+        );
+    };
     let updated = 0;
     let connectionInterrupted = false;
     try {
@@ -467,13 +479,17 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           }
         } else updated++;
         next.set(date, value);
-        setDays(
-          dates.flatMap((key) => (next.has(key) ? [next.get(key)!] : [])),
-        );
+        if (date === requestedDates[0]) displayDays();
+        else if (pendingDisplay === undefined)
+          pendingDisplay = window.setTimeout(displayDays, 250);
       }
     } catch (e) {
       if (!abort.signal.aborted) setError(errorText(e));
     } finally {
+      if (pendingDisplay !== undefined) {
+        window.clearTimeout(pendingDisplay);
+        displayDays();
+      }
       if (!abort.signal.aborted) {
         setBusy(false);
         setProgress('');
@@ -513,17 +529,23 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     () => rows.filter(noSpend).length,
     [rows, noSpend],
   );
-  const badRows = useMemo(
-    () =>
-      new Set(
-        rows.filter((row) =>
-          columns.some(
-            (c) => biMetricSignal(row, c.key, standards).state === 'bad',
-          ),
-        ),
-      ),
-    [rows, columns, standards],
-  );
+  const standardFor = useMemo(() => indexStandards(standards), [standards]);
+  const badRows = useMemo(() => {
+    const bad = new Set<BiRow>();
+    if (!standards.length) return bad;
+    const keys = columns.filter((c) =>
+      ['cpi', 'cpm', 'd0Roas'].includes(c.key),
+    );
+    for (const row of rows) {
+      if (
+        keys.some(
+          (c) => biMetricSignal(row, c.key, standardFor).state === 'bad',
+        )
+      )
+        bad.add(row);
+    }
+    return bad;
+  }, [rows, columns, standardFor, standards.length]);
   const facebookCampaignIds = useMemo(() => {
     const ids = new Set<string>();
     if (!designer && reportLevels.includes('campaigns')) {
@@ -614,6 +636,139 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       standards.length,
       badFirst,
       badRows,
+    ],
+  );
+  // Keep filtering, totals and CSV on all rows. Mount large detail tables in
+  // batches so the first result and the retry controls stay responsive.
+  const [rowLimit, setRowLimit] = useState(100);
+  const moreRows = useRef<HTMLTableRowElement>(null);
+  const hasMore = rowLimit < filtered.length;
+  useEffect(() => {
+    if (
+      !active ||
+      !hasMore ||
+      !moreRows.current ||
+      typeof IntersectionObserver === 'undefined'
+    )
+      return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting))
+          setRowLimit((n) => n + 100);
+      },
+      {
+        root: moreRows.current.closest('[data-slot="table-container"]'),
+        rootMargin: '400px 0px',
+      },
+    );
+    observer.observe(moreRows.current);
+    return () => observer.disconnect();
+  }, [active, hasMore, rowLimit]);
+  const detailRows = useMemo(
+    () =>
+      filtered.slice(0, rowLimit).map((row) => {
+        const product = products.find(
+          (p) => p.appId === row.appId && p.channel === row.media,
+        );
+        return (
+          <TableRow
+            key={row.key}
+            className={badRows.has(row) ? 'bg-red-50/40' : ''}
+          >
+            <TableCell
+              className={`sticky left-0 z-10 min-w-72 max-w-96 border-r ${badRows.has(row) ? 'bg-red-50' : 'bg-white'}`}
+            >
+              {row.campaignId && reportLevels.includes('campaigns') ? (
+                <button
+                  className="max-w-96 whitespace-normal break-words text-left font-medium text-blue-700 hover:underline"
+                  onClick={() => setSelectedCampaign(row)}
+                >
+                  {row.label}
+                </button>
+              ) : (
+                <p className="max-w-96 whitespace-normal break-words font-medium">
+                  {reportLevels.length === 1 && reportLevels[0] === 'channels'
+                    ? channelLabel(row.label)
+                    : row.label}
+                </p>
+              )}
+              <p className="mt-1 text-xs text-slate-500">
+                {row.appName} · {channelLabel(row.media)}
+              </p>
+              {row.campaignName && row.campaignName !== row.label && (
+                <button
+                  onClick={() => setSelectedCampaign(row)}
+                  className="block max-w-96 whitespace-normal break-words text-left text-xs text-blue-600 hover:underline"
+                >
+                  {row.campaignName}
+                </button>
+              )}
+              {row.missingDays > 0 && (!designer || row.spend === null) && (
+                <Badge variant="outline" className="mt-2 text-amber-700">
+                  {row.spend === null
+                    ? '投放数据未返回'
+                    : reportLevels.includes('adgroups')
+                      ? '广告组不支持 D0'
+                      : '当前 D0 未返回'}
+                </Badge>
+              )}
+            </TableCell>
+            {columns.map((c) => {
+              const signal = biMetricSignal(row, c.key, standardFor);
+              return (
+                <TableCell
+                  key={c.key}
+                  title={signal.label}
+                  className={`whitespace-nowrap text-right tabular-nums ${signal.state === 'bad' ? 'bg-red-50 font-semibold text-red-700' : signal.state === 'good' ? 'bg-emerald-50 font-semibold text-emerald-700' : ''}`}
+                >
+                  {number(row[c.key] as number | null, c.decimals)}
+                  {signal.state !== 'unknown' && (
+                    <span className="block text-[10px] font-normal">
+                      {signal.label}
+                    </span>
+                  )}
+                </TableCell>
+              );
+            })}
+            <TableCell>
+              {designer ? (
+                <span className="text-xs text-slate-400">只读</span>
+              ) : product?.productId ? (
+                <Link
+                  className="inline-flex items-center gap-1 whitespace-nowrap text-blue-600"
+                  to={`/products/${product.productId}${row.campaignId ? `?campaignId=${encodeURIComponent(row.campaignId)}` : ''}`}
+                >
+                  进入决策中心
+                  <ArrowRight className="size-3" />
+                </Link>
+              ) : reportLevels.length === 1 &&
+                reportLevels[0] === 'products' ? (
+                <span className="text-xs text-slate-400">
+                  请切换到渠道或系列维度
+                </span>
+              ) : reportLevels.length === 1 &&
+                reportLevels[0] === 'channels' &&
+                !appId ? (
+                <span className="text-xs text-slate-400">
+                  选择产品后查看决策
+                </span>
+              ) : (
+                <span className="text-xs text-slate-400">请先同步产品</span>
+              )}
+            </TableCell>
+          </TableRow>
+        );
+      }),
+    [
+      filtered,
+      rowLimit,
+      products,
+      badRows,
+      reportLevels,
+      columns,
+      standardFor,
+      designer,
+      appId,
     ],
   );
   const dataTime = days
@@ -1160,106 +1315,20 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map((row) => {
-                const product = products.find(
-                  (p) => p.appId === row.appId && p.channel === row.media,
-                );
-                return (
-                  <TableRow
-                    key={row.key}
-                    className={badRows.has(row) ? 'bg-red-50/40' : ''}
-                  >
-                    <TableCell
-                      className={`sticky left-0 z-10 min-w-72 max-w-96 border-r ${badRows.has(row) ? 'bg-red-50' : 'bg-white'}`}
+              {detailRows}
+              {hasMore && (
+                <TableRow ref={moreRows}>
+                  <TableCell colSpan={columns.length + 2}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRowLimit((n) => n + 100)}
                     >
-                      {row.campaignId && reportLevels.includes('campaigns') ? (
-                        <button
-                          className="max-w-96 whitespace-normal break-words text-left font-medium text-blue-700 hover:underline"
-                          onClick={() => setSelectedCampaign(row)}
-                        >
-                          {row.label}
-                        </button>
-                      ) : (
-                        <p className="max-w-96 whitespace-normal break-words font-medium">
-                          {reportLevels.length === 1 &&
-                          reportLevels[0] === 'channels'
-                            ? channelLabel(row.label)
-                            : row.label}
-                        </p>
-                      )}
-                      <p className="mt-1 text-xs text-slate-500">
-                        {row.appName} · {channelLabel(row.media)}
-                      </p>
-                      {row.campaignName && row.campaignName !== row.label && (
-                        <button
-                          onClick={() => setSelectedCampaign(row)}
-                          className="block max-w-96 whitespace-normal break-words text-left text-xs text-blue-600 hover:underline"
-                        >
-                          {row.campaignName}
-                        </button>
-                      )}
-                      {row.missingDays > 0 &&
-                        (!designer || row.spend === null) && (
-                          <Badge
-                            variant="outline"
-                            className="mt-2 text-amber-700"
-                          >
-                            {row.spend === null
-                              ? '投放数据未返回'
-                              : reportLevels.includes('adgroups')
-                                ? '广告组不支持 D0'
-                                : '当前 D0 未返回'}
-                          </Badge>
-                        )}
-                    </TableCell>
-                    {columns.map((c) => {
-                      const signal = biMetricSignal(row, c.key, standards);
-                      return (
-                        <TableCell
-                          key={c.key}
-                          title={signal.label}
-                          className={`whitespace-nowrap text-right tabular-nums ${signal.state === 'bad' ? 'bg-red-50 font-semibold text-red-700' : signal.state === 'good' ? 'bg-emerald-50 font-semibold text-emerald-700' : ''}`}
-                        >
-                          {number(row[c.key] as number | null, c.decimals)}
-                          {signal.state !== 'unknown' && (
-                            <span className="block text-[10px] font-normal">
-                              {signal.label}
-                            </span>
-                          )}
-                        </TableCell>
-                      );
-                    })}
-                    <TableCell>
-                      {designer ? (
-                        <span className="text-xs text-slate-400">只读</span>
-                      ) : product?.productId ? (
-                        <Link
-                          className="inline-flex items-center gap-1 whitespace-nowrap text-blue-600"
-                          to={`/products/${product.productId}${row.campaignId ? `?campaignId=${encodeURIComponent(row.campaignId)}` : ''}`}
-                        >
-                          进入决策中心
-                          <ArrowRight className="size-3" />
-                        </Link>
-                      ) : reportLevels.length === 1 &&
-                        reportLevels[0] === 'products' ? (
-                        <span className="text-xs text-slate-400">
-                          请切换到渠道或系列维度
-                        </span>
-                      ) : reportLevels.length === 1 &&
-                        reportLevels[0] === 'channels' &&
-                        !appId ? (
-                        <span className="text-xs text-slate-400">
-                          选择产品后查看决策
-                        </span>
-                      ) : (
-                        <span className="text-xs text-slate-400">
-                          请先同步产品
-                        </span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+                      继续显示明细（{rowLimit} / {filtered.length}）
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )}
               {!filtered.length && (
                 <TableRow>
                   <TableCell

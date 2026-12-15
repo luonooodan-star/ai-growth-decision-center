@@ -7,6 +7,7 @@ import { useAccountNames } from './useAccountNames';
 import { getBiChannelSpend, getBiProductOptions } from '@/api/paid-growth';
 import type { BiPart, BiProduct } from '@shared/paid-growth.interface';
 import { biPartChannelSpend } from '@shared/bi-summary';
+import { indexStandards } from '@shared/metric-signals';
 import { useBiStandards } from './BiStandards';
 import {
   adjustmentAccounts,
@@ -37,7 +38,8 @@ const formatTime = (stamp: string | number) =>
 export default function AdAdjustmentPage() {
   const draftState = useAdjustmentDrafts();
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const { standards, standardsNotice, refreshStandards } = useBiStandards(true);
+  const { standards, standardsNotice } = useBiStandards(true);
+  const standardFor = useMemo(() => indexStandards(standards), [standards]);
   const [setupError, setSetupError] = useState('');
   const [channelSpend, setChannelSpend] = useState<{
     appId: string;
@@ -217,9 +219,9 @@ export default function AdAdjustmentPage() {
       status === 'all' || !standards.length
         ? visible
         : visible.filter(
-            (n) => adjustmentSignal(n, today, standards).state === status,
+            (n) => adjustmentSignal(n, today, standardFor).state === status,
           ),
-    [visible, status, today, standards],
+    [visible, status, today, standards.length, standardFor],
   );
   const { total, qualifiedShare } = useMemo(() => {
     const total = campaigns.length
@@ -228,7 +230,7 @@ export default function AdAdjustmentPage() {
     let hasStandard = false;
     let qualifiedSpend = 0;
     for (const node of campaigns) {
-      const signal = adjustmentSignal(node, today, standards);
+      const signal = adjustmentSignal(node, today, standardFor);
       if (signal.standard !== undefined) hasStandard = true;
       if (signal.state === 'good')
         qualifiedSpend += node.days[today].spend || 0;
@@ -240,7 +242,7 @@ export default function AdAdjustmentPage() {
           ? (qualifiedSpend / total.spend) * 100
           : null,
     };
-  }, [campaigns, today, standards]);
+  }, [campaigns, today, standardFor]);
   const channelPart =
     channelSpend?.appId === appId ? channelSpend.part : undefined;
   const facebookSpend = useMemo(
@@ -375,7 +377,6 @@ export default function AdAdjustmentPage() {
           variant="outline"
           disabled={loading || checkingAccounts || !appId || !media}
           onClick={() => {
-            void refreshStandards();
             void refresh();
             void loadChannelSpend();
           }}
@@ -639,7 +640,8 @@ export default function AdAdjustmentPage() {
             nodes={nodes}
             dates={dates}
             today={today}
-            standards={standards}
+            standardFor={standardFor}
+            products={products}
           />
         </div>
       </section>
