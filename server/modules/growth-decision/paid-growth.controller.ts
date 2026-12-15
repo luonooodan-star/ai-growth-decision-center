@@ -44,9 +44,13 @@ export class PaidGrowthController {
     @Query('date') date: string,
     @Query('appId') appId: string,
     @Headers('x-report-wait') ticket?: string,
+    @Query('refresh') refresh?: string,
   ) {
-    return this.waits.read(ticket, 'channel-spend', { date, appId }, () =>
-      this.service.channelSpend(date, appId),
+    return this.waits.read(
+      ticket,
+      'channel-spend',
+      { date, appId, refresh },
+      () => this.service.channelSpend(date, appId, refresh === '1'),
     );
   }
   @Get('adjustment-day') adjustmentDay(@Query() query: AdjustmentQuery) {

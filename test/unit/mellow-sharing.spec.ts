@@ -39,10 +39,7 @@ function setup() {
     cancel: jest.fn(),
   };
   const bi = {
-    part: jest.fn<
-      Promise<BiPart>,
-      [Record<string, unknown>, boolean, number]
-    >(),
+    part: jest.fn<Promise<BiPart>, [Record<string, unknown>, boolean, Date]>(),
   };
   const service = new MellowSharingService(
     analysis as unknown as CreativeAnalysisService,
@@ -182,7 +179,7 @@ it("refreshes yesterday's backfilled ROAS and bypasses both source caches on man
   expect(bi.part).toHaveBeenCalledTimes(2);
   for (const [, force, ttl] of bi.part.mock.calls) {
     expect(force).toBe(false);
-    expect(ttl).toBe(300000);
+    expect(ttl.getTime()).toBeGreaterThanOrEqual(Date.now() - 3601000);
   }
   bi.part.mockClear();
   await asUser('jsa', () =>
@@ -196,7 +193,7 @@ it("refreshes yesterday's backfilled ROAS and bypasses both source caches on man
   expect(bi.part).toHaveBeenCalledTimes(2);
   for (const [, force, ttl] of bi.part.mock.calls) {
     expect(force).toBe(true);
-    expect(ttl).toBe(300000);
+    expect(ttl.getTime()).toBeGreaterThanOrEqual(Date.now() - 3601000);
   }
 });
 it('does not present missing data or zero spend as a zero ROAS', async () => {

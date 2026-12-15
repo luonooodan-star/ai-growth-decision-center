@@ -11,8 +11,17 @@ export type ReportTask = {
   event?: string;
   version?: number;
   attempt?: string;
+  completedCycle?: string;
   error?: string;
 };
+// D14 revenue needs fourteen more days of backfill than D0 behavior.
+export function calibrated(task: ReportTask) {
+  if (task.error || !task.completedCycle) return false;
+  const age =
+    (Date.parse(task.completedCycle) - Date.parse(task.date)) / 86400000;
+  return age >= (task.kind === 'roas' ? 16 : 2);
+}
+
 export function reportCycle(now = new Date()): string {
   const local = new Date(now.getTime() + 8 * 3600000);
   if (local.getUTCHours() < 10) local.setUTCDate(local.getUTCDate() - 1);
@@ -74,19 +83,45 @@ export class ReportCacheService {
   }
   isDue(t: ReportTask, cycle: string) {
     const key = this.key(t);
-    return this.tasks().some((x) => this.key(x) === key && x.attempt !== cycle);
+    const current = this.tasks().find((x) => this.key(x) === key);
+    if (!current || current.attempt === cycle) return false;
+    if (current.error) return true;
+    // Older registries only recorded attempts. Recover the last successful
+    // cycle from the actual snapshot before initiating any background work.
+    if (!current.completedCycle) {
+      current.completedCycle = this.savedCycle(current);
+      if (current.completedCycle) this.mark(current, current.attempt || '');
+    }
+    return !calibrated(current);
+  }
+  private savedCycle(t: ReportTask) {
+    const saved = this.read(t);
+    return saved?.updatedAt && Number.isFinite(Date.parse(saved.updatedAt))
+      ? reportCycle(new Date(saved.updatedAt))
+      : undefined;
   }
   track(t: ReportTask, scheduled = false) {
     const tasks = this.tasks();
     if (!tasks.some((x) => this.key(x) === this.key(t))) {
-      tasks.push({ ...t, attempt: scheduled ? '' : reportCycle() });
+      const completedCycle = this.savedCycle(t);
+      tasks.push({
+        ...t,
+        completedCycle,
+        attempt: scheduled ? '' : reportCycle(),
+      });
       this.write(tasks);
     }
   }
   mark(t: ReportTask, attempt: string, error?: string) {
     const tasks = this.tasks();
     const index = tasks.findIndex((x) => this.key(x) === this.key(t));
-    if (index >= 0) tasks[index] = { ...tasks[index], attempt, error };
+    if (index >= 0)
+      tasks[index] = {
+        ...tasks[index],
+        attempt,
+        error,
+        completedCycle: t.completedCycle ?? tasks[index].completedCycle,
+      };
     else if (dorisWorkPriority.getStore() !== 'background')
       tasks.push({ ...t, attempt, error });
     this.write(tasks);
@@ -145,7 +180,7 @@ export class ReportCacheService {
       this.key(t),
       JSON.stringify({ data, updatedAt: new Date().toISOString() }),
     );
-    this.mark(t, reportCycle());
+    this.mark({ ...t, completedCycle: reportCycle() }, reportCycle());
   }
   error(t: ReportTask) {
     return this.tasks().find((x) => this.key(x) === this.key(t))?.error;

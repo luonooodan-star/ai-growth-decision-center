@@ -1,3 +1,4 @@
+import { reportCutoff } from './report-freshness';
 import {
   ForbiddenException,
   Injectable,
@@ -152,39 +153,67 @@ export class MellowSharingService {
     const today = new Date().toLocaleDateString('en-CA', {
       timeZone: 'Asia/Shanghai',
     });
-    // Recent cohorts are backfilled after the calendar day closes. Keep the
-    // short TTL for the last three days; an explicit refresh bypasses all TTLs.
-    const recentStart = new Date(Date.parse(today) - 3 * 86400000)
-      .toISOString()
-      .slice(0, 10);
-    const ttl = q.end >= recentStart ? 300000 : 86400000;
-    const [daily, cohort] = await Promise.all([
-      this.bi.part(
+    const dates: string[] = [];
+    for (
+      let time = Date.parse(q.start);
+      time <= Date.parse(q.end);
+      time += 86400000
+    )
+      dates.push(new Date(time).toISOString().slice(0, 10));
+    const read = async (daily: boolean) => {
+      const field = daily ? 'report_date' : 'install_date';
+      const args = {
+        ...base,
+        dataset: daily
+          ? 'bi_ads.ads_paid_acquisition_daily'
+          : 'bi_ads.ads_paid_acquisition_cohort_metric',
+        metrics: [daily ? 'spend' : 'metric_value'],
+        filters_json: JSON.stringify(
+          daily
+            ? { app_id: 3 }
+            : {
+                app_id: 3,
+                metric_id: 'revenue',
+                cohort_index: 0,
+                cohort_unit: 'D',
+              },
+        ),
+      };
+      if (dates.length === 1)
+        return this.bi.part(
+          args,
+          q.refresh === true,
+          new Date(reportCutoff(q.end)),
+        );
+      const parts = await this.bi.datedParts(
+        dates,
+        field,
         {
-          ...base,
-          dataset: 'bi_ads.ads_paid_acquisition_daily',
-          metrics: ['spend'],
-          filters_json: JSON.stringify({ app_id: 3 }),
+          ...args,
+          dimensions: [field, ...base.dimensions],
         },
-        q.refresh === true,
-        ttl,
-      ),
-      this.bi.part(
+        'mellow-daily:',
         {
-          ...base,
-          dataset: 'bi_ads.ads_paid_acquisition_cohort_metric',
-          metrics: ['metric_value'],
-          filters_json: JSON.stringify({
-            app_id: 3,
-            metric_id: 'revenue',
-            cohort_index: 0,
-            cohort_unit: 'D',
+          matches: (row) => Number(row.app_id) === 3,
+          refresh: q.refresh === true,
+          singleDayArgs: (date) => ({
+            ...args,
+            start_date: date,
+            end_date: date,
           }),
         },
-        q.refresh === true,
-        ttl,
-      ),
-    ]);
+      );
+      const failed = parts.find(
+        (part) => !['cached', 'fresh'].includes(part.state),
+      );
+      if (failed) return failed;
+      return {
+        state: 'cached' as const,
+        rows: parts.flatMap((part) => part.rows),
+        updatedAt: parts.map((part) => part.updatedAt).sort()[0],
+      };
+    };
+    const [daily, cohort] = await Promise.all([read(true), read(false)]);
     const issues: string[] = [];
     const sum = (
       part: typeof daily,

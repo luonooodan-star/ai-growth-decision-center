@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import {
   ReportCacheService,
+  calibrated,
   reportCycle,
   type ReportTask,
 } from './report-cache.service';
@@ -59,7 +60,7 @@ export class ReportScheduleService implements OnModuleInit, OnModuleDestroy {
           dorisWorkPriority.run('background', async () => {
             const due = this.cache
               .tasks()
-              .filter((t) => t.attempt !== cycle)
+              .filter((t) => t.attempt !== cycle && !calibrated(t))
               .sort((a, b) => b.date.localeCompare(a.date));
             for (const task of due) {
               if (this.fetcher.reportBackgroundBusy() || this.analysis.isBusy())

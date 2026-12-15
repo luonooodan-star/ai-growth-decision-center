@@ -1,3 +1,4 @@
+import { reportCutoff } from './report-freshness';
 import { dorisWorkPriority } from './doris-query-gate';
 import {
   ReportCacheService,
@@ -119,6 +120,7 @@ export class CreativeAnalysisService {
   }
   private readCachedDetail(
     q: CreativeAnalysisQuery,
+    allowStale = false,
   ): CreativeAnalysisReport | undefined {
     const rows: CreativeFunnelRow[] = [];
     const issues = new Set<string>();
@@ -137,7 +139,13 @@ export class CreativeAnalysisService {
         );
         this.slices.track(task);
         const cached = this.slices.read<CreativeAnalysisReport>(task);
-        if (!cached) return;
+        if (
+          !cached ||
+          (!allowStale &&
+            Date.parse(cached.updatedAt) < reportCutoff(date) &&
+            !this.slices.error(task))
+        )
+          return;
         rows.push(...cached.data.rows);
         excluded += cached.data.excludedFirstOpenEvents;
         duplicates += cached.data.duplicateFirstOpenUsers;
@@ -147,9 +155,7 @@ export class CreativeAnalysisService {
         if (error) issues.add(`${date} 更新失败，保留缓存：${error}`);
       }
     if (q.end === today())
-      issues.add(
-        '包含今天，数据为最近一次保存的快照；每日东八区 10:00 更新，可手动重新抓取。',
-      );
+      issues.add('包含今天，查询时优先复用 5 分钟内的数据，可手动重新抓取。');
     return {
       schemaVersion: 2,
       scope: q,
@@ -224,10 +230,10 @@ export class CreativeAnalysisService {
     if (!q.behaviorDetail && !q.refresh && cached) {
       try {
         const report = JSON.parse(cached) as CreativeAnalysisReport;
-        const ttl = q.end < today() ? 86400000 : 300000;
+
         if (
           report.schemaVersion === 2 &&
-          Date.now() - Date.parse(report.generatedAt) < ttl
+          Date.parse(report.generatedAt) >= reportCutoff(q.end)
         ) {
           work.job = {
             ...work.job,
@@ -307,7 +313,7 @@ export class CreativeAnalysisService {
           filters_json: JSON.stringify(filters),
         },
         !!q.refresh,
-        end < today() ? 86400000 : 300000,
+        new Date(reportCutoff(end)),
         'creative-funnel:v3',
       );
       checkpoint();
@@ -372,9 +378,15 @@ export class CreativeAnalysisService {
               q.behaviorEvent,
             );
             this.slices.track(task);
-            const cached = !q.refresh
+            let cached = !q.refresh
               ? this.slices.read<CreativeAnalysisReport>(task)
               : undefined;
+            if (
+              cached &&
+              Date.parse(cached.updatedAt) < reportCutoff(date) &&
+              !this.slices.error(task)
+            )
+              cached = undefined;
             if (!q.refresh && !cached && this.slices.error(task))
               throw new Error(
                 `${date} 暂无成功缓存；上次读取失败，请等待每日 10:00 更新或手动重新抓取。`,
@@ -426,7 +438,7 @@ export class CreativeAnalysisService {
                 filters_json: JSON.stringify({ app_id: app.appId }),
               },
               !!q.refresh,
-              date < today() ? 86400000 : 300000,
+              new Date(reportCutoff(date)),
               'funnel-ownership:v1',
             );
             if (!['fresh', 'cached'].includes(part.state))
@@ -634,7 +646,7 @@ export class CreativeAnalysisService {
         if (sliceTimes.length) report.generatedAt = sliceTimes.sort()[0];
       }
       if (q.behaviorDetail && sourceFailed) {
-        const previous = this.readCachedDetail(q);
+        const previous = this.readCachedDetail(q, true);
         if (previous) {
           const errors = report.issues;
           Object.assign(report, previous, {

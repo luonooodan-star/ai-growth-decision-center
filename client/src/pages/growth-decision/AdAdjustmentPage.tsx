@@ -98,14 +98,19 @@ export default function AdAdjustmentPage() {
     setChannelSpendError('');
     return () => channelSpendRequest.current?.abort();
   }, [appId]);
-  const loadChannelSpend = async () => {
+  const loadChannelSpend = async (force = false) => {
     if (!appId) return;
     channelSpendRequest.current?.abort();
     const controller = new AbortController();
     channelSpendRequest.current = controller;
     setChannelSpendError('');
     try {
-      const part = await getBiChannelSpend(today, appId, controller.signal);
+      const part = await getBiChannelSpend(
+        today,
+        appId,
+        controller.signal,
+        force,
+      );
       if (!controller.signal.aborted) setChannelSpend({ appId, part });
     } catch (error) {
       if (!controller.signal.aborted)
@@ -380,6 +385,18 @@ export default function AdAdjustmentPage() {
           />
           {loading ? '后台更新中（保留已显示数据）' : '抓取数据'}
         </Button>
+        {days.length > 0 && (
+          <Button
+            variant="outline"
+            disabled={loading || checkingAccounts || !appId || !media}
+            onClick={() => {
+              void refresh(true);
+              void loadChannelSpend(true);
+            }}
+          >
+            重新拉取三天汇总
+          </Button>
+        )}
       </section>
       {(!appId || !media) && (
         <p className="text-sm text-slate-500">

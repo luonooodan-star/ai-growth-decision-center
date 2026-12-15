@@ -70,17 +70,57 @@ describe('daily report persistence and 10:00 schedule', () => {
     expect(reportCycle(new Date('2026-11-14T01:59:59Z'))).toBe('2026-11-13');
     expect(reportCycle(new Date('2026-11-14T02:00:00Z'))).toBe('2026-11-14');
   });
-  it('keeps successful slices across elapsed TTLs and service restart, fills only a new date, and isolates revisions', async () => {
+  it('recalibrates outdated slices once across restart, fills only a new date, and isolates revisions', async () => {
     const { roas, bi, cache } = setup();
     await asUser(() => roas.query(query));
     expect(bi.part).toHaveBeenCalledTimes(2);
     jest.setSystemTime(new Date('2026-11-15T04:00:00Z'));
     await asUser(() => new RoasReportService(bi as never, cache).query(query));
-    expect(bi.part).toHaveBeenCalledTimes(2);
-    await asUser(() => roas.query({ ...query, end: '2026-11-14' }));
     expect(bi.part).toHaveBeenCalledTimes(4);
-    await asUser(() => roas.query(query), 'r2');
+    await asUser(() => roas.query({ ...query, end: '2026-11-14' }));
     expect(bi.part).toHaveBeenCalledTimes(6);
+    await asUser(() => roas.query(query), 'r2');
+    expect(bi.part).toHaveBeenCalledTimes(8);
+  });
+  it('retires a verified behavior day and keeps ROAS active through D14 calibration only', async () => {
+    const { cache, bi, roas } = setup();
+    const task = { date: query.start, platform: query.platform, hourly: false };
+    jest.setSystemTime(new Date('2026-11-15T02:01:00Z'));
+    asUser(() => {
+      cache.save({ ...task, kind: 'behavior', version: 2 }, { rows: [] });
+      cache.save({ ...task, kind: 'roas' }, { rows: [], issues: [] });
+    });
+    const analysis = { isBusy: () => false, start: jest.fn() };
+    const schedule = new ReportScheduleService(cache, analysis as never, roas, {
+      reportBackgroundBusy: () => false,
+    } as never);
+    jest.setSystemTime(new Date('2026-11-29T02:01:00Z'));
+    await schedule.tick();
+    expect(analysis.start).not.toHaveBeenCalled();
+    expect(bi.part).toHaveBeenCalledTimes(2);
+    jest.setSystemTime(new Date('2026-11-30T02:01:00Z'));
+    await schedule.tick();
+    expect(bi.part).toHaveBeenCalledTimes(2);
+  });
+  it('recognizes a calibrated snapshot from before completed cycles were recorded', async () => {
+    const { data, cache, roas, bi } = setup();
+    jest.setSystemTime(new Date('2026-12-01T04:00:00Z'));
+    await asUser(() => roas.query(query));
+    for (const [key, value] of data) {
+      if (!key.includes('daily-report-registry')) continue;
+      const entry = JSON.parse(value);
+      delete entry.tasks[0].completedCycle;
+      data.set(key, JSON.stringify(entry));
+    }
+    jest.setSystemTime(new Date('2026-12-02T04:00:00Z'));
+    await new ReportScheduleService(
+      cache,
+      { isBusy: () => false } as never,
+      roas,
+      { reportBackgroundBusy: () => false } as never,
+    ).tick();
+    expect(bi.part).toHaveBeenCalledTimes(2);
+    expect(asUser(() => cache.tasks())[0].completedCycle).toBe('2026-12-01');
   });
   it('preserves the previous successful snapshot after a failed forced update', async () => {
     const { roas, bi } = setup();

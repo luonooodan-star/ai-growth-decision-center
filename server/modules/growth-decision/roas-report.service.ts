@@ -1,3 +1,4 @@
+import { reportCutoff } from './report-freshness';
 import { dorisWorkPriority } from './doris-query-gate';
 import { ReportCacheService, reportCycle } from './report-cache.service';
 import { Injectable } from '@nestjs/common';
@@ -48,7 +49,11 @@ export class RoasReportService {
           );
           continue;
         }
-        if (q.refresh || !report) {
+        const due =
+          old &&
+          Date.parse(old.updatedAt) < reportCutoff(date, 14) &&
+          !this.cache.error(task);
+        if (q.refresh || !report || due) {
           const next = await this.fetchDay({
             ...q,
             start: date,
@@ -106,8 +111,8 @@ export class RoasReportService {
         metrics: ['spend'],
         filters_json: JSON.stringify(filters),
       },
-      !!q.refresh,
-      300000,
+      !!q.refresh && dorisWorkPriority.getStore() !== 'background',
+      new Date(reportCutoff(q.end)),
       'roas-report:v2',
     );
     // Background refresh yields its second slot to interactive work.
@@ -135,7 +140,7 @@ export class RoasReportService {
         }),
       },
       !!q.refresh,
-      300000,
+      new Date(reportCutoff(q.end, 14)),
       'roas-report:v2',
     );
     const [daily, cohort] = await Promise.all([dailyRequest, cohortRequest]);

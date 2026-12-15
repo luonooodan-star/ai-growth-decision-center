@@ -274,7 +274,6 @@ describe('advertising adjustment workbench', () => {
           appId: '11',
           media: 'facebook',
           campaignId,
-          refresh: '1',
         });
         expect(result.accounts.state).toBe('unsupported');
       }
@@ -282,7 +281,7 @@ describe('advertising adjustment workbench', () => {
     expect(meta.campaignAccounts).not.toHaveBeenCalled();
     expect(bi.part).toHaveBeenCalledTimes(8);
     for (const call of bi.part.mock.calls as unknown[][])
-      expect(call.slice(1)).toEqual([false, 86400000, '']);
+      expect(call.slice(1)).toEqual([false, expect.any(Date), '']);
   });
   test('parts are independent; summary filters are pushed down, options have independent scope', async () => {
     const bi = {
@@ -333,7 +332,7 @@ describe('advertising adjustment workbench', () => {
     await service.day({ ...q, part: 'daily', cacheOnly: '1' });
     expect(bi.part.mock.calls[0].slice(1)).toEqual([
       false,
-      ADJUSTMENT_REFRESH_MS,
+      expect.any(Date),
       '',
       true,
     ]);
@@ -633,7 +632,7 @@ describe('advertising adjustment workbench', () => {
     });
     expect(bi.part).toHaveBeenCalledTimes(2); // accounts no longer query Doris DWD
     for (const call of bi.part.mock.calls)
-      expect(call.slice(1)).toEqual([true, ADJUSTMENT_REFRESH_MS, '']);
+      expect(call.slice(1)).toEqual([true, expect.any(Date), '']);
     const args = bi.part.mock.calls[1][0];
     expect(args.dimensions).not.toContain('buyer_alias');
     expect(args.dimensions).not.toContain('country_code');
@@ -653,7 +652,7 @@ describe('advertising adjustment workbench', () => {
       media: 'facebook',
       refresh: '1',
     });
-    expect(bi.part.mock.calls.every((call) => call[1] === false)).toBe(true);
+    expect(bi.part.mock.calls.every((call) => call[1] === true)).toBe(true);
     bi.part.mockClear();
     await service.day({
       date: today,

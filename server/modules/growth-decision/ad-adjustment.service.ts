@@ -1,6 +1,6 @@
+import { reportCutoff } from './report-freshness';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import {
-  ADJUSTMENT_REFRESH_MS,
   type AdjustmentDay,
   type AdjustmentQuery,
 } from '@shared/ad-adjustment.interface';
@@ -83,14 +83,7 @@ export class AdAdjustmentService {
     refresh: boolean,
     cacheOnly = false,
   ): Promise<BiPart> {
-    const today = new Date().toLocaleDateString('en-CA', {
-      timeZone: 'Asia/Shanghai',
-    });
-    // Historical D0 may still receive late arrivals; refresh at most daily.
-    const ttl =
-      String(args.end_date) < today
-        ? 24 * 60 * 60 * 1000
-        : ADJUSTMENT_REFRESH_MS;
+    const ttl = new Date(reportCutoff(String(args.end_date)));
     // Cache peeks never wait for active Doris work. Same query shares BI cache.
     if (cacheOnly) return this.bi.part(args, false, ttl, '', true);
     const key = JSON.stringify([personalScopeKey(), args, refresh]);
@@ -157,7 +150,7 @@ export class AdAdjustmentService {
     const read = async (
       part: string,
       args: Record<string, unknown>,
-      force = q.date === today && q.refresh === '1',
+      force = q.refresh === '1',
     ) => {
       if (q.part && q.part !== part)
         return { rows: [], state: 'missing' as const, message: '等待加载' };

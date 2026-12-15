@@ -56,6 +56,8 @@ export interface BiQuery {
   retryParts?: string;
 }
 export interface BiCampaignHistoryQuery {
+  cacheOnly?: string;
+  refresh?: string;
   endDate: string;
   appId: string;
   media: string;

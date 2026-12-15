@@ -1,3 +1,5 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises';
+import { reportCutoff } from './report-freshness';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { LocalDatabaseService } from '@server/database/local-database.service';
 import { BI_DIMENSIONS } from '@shared/paid-growth';
@@ -162,7 +164,7 @@ export class PaidGrowthService {
             }
           : args,
         q.refresh === '1' && !reuse,
-        reuse ? Infinity : 300000,
+        reuse ? Infinity : new Date(reportCutoff(q.date)),
         compact ? OPTIMIZER_TOTALS_CACHE : '',
         false,
         source,
@@ -281,64 +283,72 @@ export class PaidGrowthService {
       ...(isFacebookMedia(q.media) ? {} : { media_source: q.media }),
     };
     const unsupported: BiPart = { state: 'unsupported', rows: [] };
-    const readRange = (dateField: 'report_date' | 'install_date') => {
-      const daily = dateField === 'report_date';
-      return this.part(
-        {
-          start_date: dates[0],
-          end_date: q.endDate,
-          dataset: daily ? DAILY : COHORT,
-          dimensions: [
-            dateField,
-            ...paidReportDimensions(['campaigns'], daily && !designer),
-          ],
-          metrics: daily ? dailyMetrics : ['metric_value'],
-          filters_json: JSON.stringify(
-            daily
-              ? filters
-              : {
-                  ...filters,
-                  cohort_unit: 'D',
-                  cohort_index: 0,
-                  metric_id: 'revenue',
-                },
-          ),
-        },
-        false,
-        300000,
-        'campaign-history:',
-        false,
-        async (args) => {
-          const result = await this.query(args);
-          const dimensions = args.dimensions as string[];
-          if (
-            result.rows?.some(
-              (row) =>
-                (dimensions.includes(dateField) &&
-                  !dates.includes(String(row[dateField]))) ||
-                (dimensions.includes('campaign_id') &&
-                  String(row.campaign_id) !== q.campaignId) ||
-                (dimensions.includes('app_id') &&
-                  String(row.app_id) !== q.appId),
-            )
-          )
-            throw new Error(
-              'Doris 返回的日期、产品或系列与查询范围不一致，请重试',
-            );
-          return result;
-        },
+    const readRange = (field: 'report_date' | 'install_date') => {
+      const daily = field === 'report_date';
+      const dimensions = paidReportDimensions(
+        ['campaigns'],
+        daily && !designer,
       );
+      const metric = daily
+        ? {}
+        : { cohort_index: 0, cohort_unit: 'D', metric_id: 'revenue' };
+      const dataset = daily ? DAILY : COHORT;
+      const metrics = daily ? dailyMetrics : ['metric_value'];
+      const args = {
+        start_date: dates[0],
+        end_date: q.endDate,
+        dataset,
+        dimensions: [field, ...dimensions],
+        metrics,
+        filters_json: JSON.stringify(
+          daily
+            ? filters
+            : {
+                ...filters,
+                cohort_unit: 'D',
+                cohort_index: 0,
+                metric_id: 'revenue',
+              },
+        ),
+      };
+      // Only project unfiltered campaign sources. A series-specific read cannot
+      // establish completeness for the whole product or the whole channel.
+      const scopes: Record<string, unknown>[] = [
+        { app_id: filters.app_id },
+        {},
+      ];
+      if (filters.media_source)
+        scopes.unshift(
+          { app_id: filters.app_id, media_source: filters.media_source },
+          { media_source: filters.media_source },
+        );
+      return this.datedParts(dates, field, args, 'campaign-history:', {
+        cacheOnly: q.cacheOnly === '1',
+        refresh: q.refresh === '1',
+        matches: (row) =>
+          String(row.app_id) === q.appId &&
+          String(row.campaign_id) === q.campaignId,
+        sources: (date) =>
+          scopes.flatMap((scope) =>
+            [dimensions, paidReportDimensions(['optimizers', 'countries'])].map(
+              (grouping) => ({
+                start_date: date,
+                end_date: date,
+                dimensions: grouping,
+                dataset,
+                metrics,
+                filters_json: JSON.stringify({ ...scope, ...metric }),
+              }),
+            ),
+          ),
+      });
     };
     const [daily, revenue] = await Promise.all([
       readRange('report_date'),
-      designer ? unsupported : readRange('install_date'),
+      designer ? undefined : readRange('install_date'),
     ]);
-    const forDate = (part: BiPart, field: string, date: string): BiPart => ({
-      ...part,
-      rows: part.rows.filter((row) => row[field] === date),
-    });
-    return dates.map((date) => {
-      const delivery = forDate(daily, 'report_date', date);
+    return dates.map((date, index) => {
+      const delivery = daily[index];
       const channels = ['fresh', 'cached'].includes(delivery.state)
         ? campaignMediaById(delivery.rows)
         : undefined;
@@ -348,7 +358,7 @@ export class PaidGrowthService {
         scopeAppId: Number(q.appId),
         daily: classifiedMediaPart(delivery, q.media),
         revenue: classifiedMediaPart(
-          forDate(revenue, 'install_date', date),
+          revenue?.[index] ?? unsupported,
           q.media,
           channels,
         ),
@@ -357,8 +367,139 @@ export class PaidGrowthService {
     });
   }
 
+  /** Store verified rows by calendar day, batching only adjacent gaps. */
+  async datedParts(
+    dates: string[],
+    field: 'report_date' | 'install_date',
+    args: Record<string, unknown>,
+    namespace: string,
+    options: {
+      matches: (row: BiPart['rows'][number]) => boolean;
+      sources?: (date: string) => Record<string, unknown>[];
+      singleDayArgs?: (date: string) => Record<string, unknown>;
+      cacheOnly?: boolean;
+      refresh?: boolean;
+    },
+  ): Promise<BiPart[]> {
+    const prefix = personalScopeKey() + ':';
+    const keyFor = (date: string) =>
+      options.singleDayArgs
+        ? prefix + JSON.stringify(options.singleDayArgs(date))
+        : prefix +
+          namespace +
+          JSON.stringify({
+            ...args,
+            start_date: date,
+            end_date: date,
+          });
+    const cached = (key: string) => this.cachedPart(key);
+    // Read old seven-day entries even after the window rolls forward.
+    const legacy = new Map<string, BiPart>();
+    if (namespace === 'campaign-history:') {
+      for (const end of dates) {
+        const window = campaignHistoryDates(end);
+        const old = cached(
+          prefix +
+            namespace +
+            JSON.stringify({ ...args, start_date: window[0], end_date: end }),
+        );
+        if (!old?.updatedAt) continue;
+        for (const date of window) {
+          if ((legacy.get(date)?.updatedAt || '') >= old.updatedAt) continue;
+          legacy.set(date, {
+            ...old,
+            rows: old.rows.filter((row) => row[field] === date),
+          });
+        }
+      }
+    }
+    const lookup = (date: string): BiPart => {
+      let best = cached(keyFor(date));
+      const old = legacy.get(date);
+      if (
+        old?.updatedAt &&
+        (!best?.updatedAt || old.updatedAt > best.updatedAt)
+      )
+        best = old;
+      for (const source of options.sources?.(date) || []) {
+        const candidate = cached(prefix + JSON.stringify(source));
+        if (
+          !candidate?.updatedAt ||
+          (best?.updatedAt && candidate.updatedAt <= best.updatedAt)
+        )
+          continue;
+        best = { ...candidate, rows: candidate.rows.filter(options.matches) };
+      }
+      if (!best?.updatedAt) return { state: 'missing', rows: [] };
+      return {
+        ...best,
+        state:
+          Date.parse(best.updatedAt) >= reportCutoff(date) ? 'cached' : 'stale',
+      };
+    };
+    const parts: BiPart[] = [];
+    for (const date of dates) {
+      if (options.sources) await yieldToIO();
+      parts.push(lookup(date));
+    }
+    if (options.cacheOnly) return parts;
+    const needed = (index: number) =>
+      options.refresh || parts[index].state !== 'cached';
+    for (let i = 0; i < dates.length; ) {
+      if (!needed(i)) {
+        i++;
+        continue;
+      }
+      const first = i++;
+      while (i < dates.length && needed(i)) i++;
+      const range = dates.slice(first, i);
+      const result = await this.part(
+        { ...args, start_date: range[0], end_date: range[range.length - 1] },
+        true,
+        0,
+        namespace,
+        false,
+        async (query) => {
+          const result = await this.query(query);
+          const dimensions = query.dimensions as string[];
+          if (
+            dimensions.includes(field) &&
+            result.rows?.some(
+              (row) =>
+                !range.includes(String(row[field])) || !options.matches(row),
+            )
+          )
+            throw new Error(
+              'Doris 返回的日期、产品或系列与查询范围不一致，请重试',
+            );
+          return result;
+        },
+        false,
+      );
+      for (let j = first; j < i; j++) {
+        const date = dates[j];
+        if (result.state !== 'fresh') {
+          parts[j] = {
+            ...parts[j],
+            state: parts[j].updatedAt ? 'stale' : 'missing',
+            message: result.message,
+          };
+          continue;
+        }
+        const part = {
+          ...result,
+          rows: result.rows.filter((row) => row[field] === date),
+        };
+        const key = keyFor(date);
+        this.database.saveBiCache(key, JSON.stringify(part), part);
+        parts[j] = part;
+      }
+    }
+    return parts;
+  }
+
   /** Lightweight all-channel spend for the adjustment overview; shares the BI day cache. */
-  channelSpend(date: string, appId: string): Promise<BiPart> {
+  channelSpend(date: string, appId: string, refresh = false): Promise<BiPart> {
     validateBiQuery({ date, appId, level: 'channels' });
     if (!appId) throw new BadRequestException('请先选择产品');
     const username = centerIdentity.getStore();
@@ -381,7 +522,8 @@ export class PaidGrowthService {
             ],
             filters_json: JSON.stringify({ app_id: Number(appId) }),
           },
-          false,
+          refresh,
+          new Date(reportCutoff(date)),
         ),
       )
       .then((raw) => {
@@ -402,20 +544,40 @@ export class PaidGrowthService {
       });
   }
 
+  private cachedPart(key: string): BiPart | undefined {
+    const raw = this.database.getBiCache(key);
+    if (!raw) return;
+    try {
+      const part: BiPart = JSON.parse(raw);
+      // Earlier snapshots lacked a state field and were written only on success.
+      if (
+        Array.isArray(part?.rows) &&
+        part.updatedAt &&
+        Number.isFinite(Date.parse(part.updatedAt)) &&
+        (part.state === undefined ||
+          part.state === 'fresh' ||
+          part.state === 'cached')
+      )
+        return part;
+    } catch {
+      /* Invalid snapshots are cache misses. */
+    }
+    return undefined;
+  }
+
   part(
     args: Record<string, unknown>,
     refresh: boolean,
-    ttl = 300000,
+    ttl: number | Date = 300000,
     namespace = '',
     cacheOnly = false,
     source: Parameters<typeof completeBiQuery>[0] = (args) => this.query(args),
+    persist = true,
   ): Promise<BiPart> {
     const key = personalScopeKey() + ':' + namespace + JSON.stringify(args);
-    const readCache = (): BiPart | undefined => {
-      const raw = this.database.getBiCache(key);
-      return raw ? JSON.parse(raw) : undefined;
-    };
+    const readCache = () => this.cachedPart(key);
     // A large creative snapshot only needs decoding on forced reads if Doris fails.
+    const cutoff = ttl instanceof Date ? ttl.getTime() : Date.now() - ttl + 1;
     const cache = !refresh || cacheOnly ? readCache() : undefined;
     if (cacheOnly)
       return Promise.resolve(
@@ -423,18 +585,13 @@ export class PaidGrowthService {
           ? {
               ...cache,
               state:
-                cache.updatedAt &&
-                Date.now() - Date.parse(cache.updatedAt) < ttl
+                cache.updatedAt && Date.parse(cache.updatedAt) >= cutoff
                   ? 'cached'
                   : 'stale',
             }
           : { rows: [], state: 'missing', message: '暂无缓存，等待抓取' },
       );
-    if (
-      !refresh &&
-      cache?.updatedAt &&
-      Date.now() - Date.parse(cache.updatedAt) < ttl
-    )
+    if (!refresh && cache?.updatedAt && Date.parse(cache.updatedAt) >= cutoff)
       return Promise.resolve({ ...cache, state: 'cached' });
     const existing = this.pending.get(key);
     if (existing) return existing;
@@ -446,7 +603,7 @@ export class PaidGrowthService {
           state: 'fresh',
           updatedAt: new Date().toISOString(),
         };
-        this.database.saveBiCache(key, JSON.stringify(part), part);
+        if (persist) this.database.saveBiCache(key, JSON.stringify(part), part);
         return part;
       } catch (error: unknown) {
         const previous = refresh ? readCache() : cache;

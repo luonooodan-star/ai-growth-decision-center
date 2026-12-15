@@ -114,25 +114,32 @@ export const getBiCampaignHistory = (
   signal: AbortSignal,
   onProgress?: (message: string) => void,
 ) =>
-  readReport<BiDay[]>(
-    {
-      url: '/api/growth-decision/bi/campaign-history',
-      method: 'get',
-      params: query,
-      signal,
-    },
-    onProgress,
-  );
+  query.cacheOnly === '1'
+    ? axios
+        .get<
+          BiDay[]
+        >('/api/growth-decision/bi/campaign-history', { params: query, signal, timeout: 10000 })
+        .then((response) => response.data)
+    : readReport<BiDay[]>(
+        {
+          url: '/api/growth-decision/bi/campaign-history',
+          method: 'get',
+          params: query,
+          signal,
+        },
+        onProgress,
+      );
 
 export const getBiChannelSpend = (
   date: string,
   appId: string,
   signal?: AbortSignal,
+  force = false,
 ) =>
   readReport<BiPart>({
     url: '/api/growth-decision/bi/channel-spend',
     method: 'get',
-    params: { date, appId },
+    params: { date, appId, refresh: force ? '1' : undefined },
     signal,
   });
 

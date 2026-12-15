@@ -176,122 +176,125 @@ export function useAdjustmentData(appId: string, media: string) {
     [appId, media, clearVerification],
   );
 
-  const load = useCallback(async () => {
-    if (active.current || !appId || !media) return;
-    reset();
-    const epoch = generation.current;
-    const controller = new AbortController();
-    active.current = controller;
-    const date = adjustmentToday();
-    setToday(date);
-    setLoading(true);
-    setError('');
-    clearVerification();
-    setProgress('先读取缓存 · 今日数据后台更新…');
-    const live = () =>
-      epoch === generation.current && !controller.signal.aborted;
-    try {
-      const failures: string[] = [];
-      const done = new Set<string>();
-      const labels = { daily: '消耗', revenue: 'D0' };
-      const merge = (
-        value: AdjustmentDay,
-        part: keyof typeof labels,
-        cache = false,
-      ) => {
-        if (!live() || (cache && !value[part].updatedAt)) return;
-        if (value.date === date && part === 'daily') setOptions(value.daily);
-        setDays((old) => {
-          const previous = old.find(
-            (d) => d.date === value.date && d.filterable === value.filterable,
-          );
-          const next = {
-            ...(previous || value),
-            [part]: value[part],
-            timings: { ...previous?.timings, ...value.timings },
-          };
-          return [...old.filter((d) => d.date !== value.date), next];
-        });
-      };
-      const fetchPart = async (d: string, part: keyof typeof labels) => {
-        const query = { date: d, appId, media, localFilters: '1', part };
-        try {
-          const cached = await getAdjustmentDay(
-            { ...query, cacheOnly: '1' },
-            controller.signal,
-          );
-          merge(cached, part, true);
-          // The server has already validated this user's historical cache TTL.
-          // Reading it does not grant permission to modify an advertising object.
-          if (d !== date && cached[part].state === 'cached') return;
-        } catch {
-          /* A cache failure must not block a fresh read. */
-        }
-        if (!live()) return;
-        try {
-          const value = await getAdjustmentDay(
-            { ...query, refresh: d === date ? '1' : undefined },
-            controller.signal,
-          );
-          merge(value, part);
-          if (!live()) return;
-          const p = value[part];
-          if (p.state === 'missing' || p.state === 'stale')
-            failures.push(`${d} ${labels[part]}：${p.message || '未完成'}`);
-          if (d === date) {
-            done.add(part);
-            setProgress(
-              `今日：${Object.entries(labels)
-                .map(
-                  ([k, label]) =>
-                    `${label}${done.has(k) ? '已返回' : '更新中'}`,
-                )
-                .join(' / ')} · 历史后台补齐`,
+  const load = useCallback(
+    async (force = false) => {
+      if (active.current || !appId || !media) return;
+      reset();
+      const epoch = generation.current;
+      const controller = new AbortController();
+      active.current = controller;
+      const date = adjustmentToday();
+      setToday(date);
+      setLoading(true);
+      setError('');
+      clearVerification();
+      setProgress('正在读取近三天数据…');
+      const live = () =>
+        epoch === generation.current && !controller.signal.aborted;
+      try {
+        const failures: string[] = [];
+        const done = new Set<string>();
+        const labels = { daily: '消耗', revenue: 'D0' };
+        const merge = (
+          value: AdjustmentDay,
+          part: keyof typeof labels,
+          cache = false,
+        ) => {
+          if (!live() || (cache && !value[part].updatedAt)) return;
+          if (value.date === date && part === 'daily') setOptions(value.daily);
+          setDays((old) => {
+            const previous = old.find(
+              (d) => d.date === value.date && d.filterable === value.filterable,
             );
+            const next = {
+              ...(previous || value),
+              [part]: value[part],
+              timings: { ...previous?.timings, ...value.timings },
+            };
+            return [...old.filter((d) => d.date !== value.date), next];
+          });
+        };
+        const fetchPart = async (d: string, part: keyof typeof labels) => {
+          const query = { date: d, appId, media, localFilters: '1', part };
+          try {
+            const cached = await getAdjustmentDay(
+              { ...query, cacheOnly: '1' },
+              controller.signal,
+            );
+            merge(cached, part, true);
+            // The server has already validated this user's historical cache TTL.
+            // Reading it does not grant permission to modify an advertising object.
+            if (!force && cached[part].state === 'cached') return;
+          } catch {
+            /* A cache failure must not block a fresh read. */
           }
-        } catch (e) {
-          if (live()) failures.push(`${d} ${labels[part]}：${message(e)}`);
-        }
-      };
-      // Sources return independently; slow account ownership cannot hold up spend.
-      const todayWork = ['daily', 'revenue'].map((p) =>
-        fetchPart(date, p as keyof typeof labels),
-      );
-      // Historical cache display must not wait for a slow live Meta check.
-      const historyWork = Promise.all(
-        adjustmentDates(date)
-          .slice(0, 2)
-          .flatMap((d) =>
-            ['daily', 'revenue'].map((p) =>
-              fetchPart(d, p as keyof typeof labels),
-            ),
-          ),
-      );
-      await Promise.all([
-        ...todayWork,
-        historyWork,
-        verifyAccounts(date, controller.signal, live),
-      ]);
-      if (live()) {
-        setError(failures.join('；'));
-        setProgress(
-          failures.length
-            ? '部分数据未完成 · 可手动重试'
-            : '今日已加载 · 历史 D0 已补齐（优先使用缓存）',
+          if (!live()) return;
+          try {
+            const value = await getAdjustmentDay(
+              { ...query, refresh: force ? '1' : undefined },
+              controller.signal,
+            );
+            merge(value, part);
+            if (!live()) return;
+            const p = value[part];
+            if (p.state === 'missing' || p.state === 'stale')
+              failures.push(`${d} ${labels[part]}：${p.message || '未完成'}`);
+            if (d === date) {
+              done.add(part);
+              setProgress(
+                `今日：${Object.entries(labels)
+                  .map(
+                    ([k, label]) =>
+                      `${label}${done.has(k) ? '已返回' : '更新中'}`,
+                  )
+                  .join(' / ')} · 历史后台补齐`,
+              );
+            }
+          } catch (e) {
+            if (live()) failures.push(`${d} ${labels[part]}：${message(e)}`);
+          }
+        };
+        // Sources return independently; slow account ownership cannot hold up spend.
+        const todayWork = ['daily', 'revenue'].map((p) =>
+          fetchPart(date, p as keyof typeof labels),
         );
+        // Historical cache display must not wait for a slow live Meta check.
+        const historyWork = Promise.all(
+          adjustmentDates(date)
+            .slice(0, 2)
+            .flatMap((d) =>
+              ['daily', 'revenue'].map((p) =>
+                fetchPart(d, p as keyof typeof labels),
+              ),
+            ),
+        );
+        await Promise.all([
+          ...todayWork,
+          historyWork,
+          verifyAccounts(date, controller.signal, live),
+        ]);
+        if (live()) {
+          setError(failures.join('；'));
+          setProgress(
+            failures.length
+              ? '部分数据未完成 · 可手动重试'
+              : '近三天数据已加载',
+          );
+        }
+      } catch (e) {
+        if (live()) {
+          setError(message(e));
+          setProgress('今日汇总加载失败');
+        }
+      } finally {
+        if (live()) {
+          setLoading(false);
+          active.current = null;
+        }
       }
-    } catch (e) {
-      if (live()) {
-        setError(message(e));
-        setProgress('今日汇总加载失败');
-      }
-    } finally {
-      if (live()) {
-        setLoading(false);
-        active.current = null;
-      }
-    }
-  }, [appId, media, reset, verifyAccounts, clearVerification]);
+    },
+    [appId, media, reset, verifyAccounts, clearVerification],
+  );
 
   const retryAccounts = async () => {
     if (active.current) return;
@@ -376,7 +379,6 @@ export function useAdjustmentData(appId: string, media: string) {
                 media,
                 campaignId,
                 localFilters: '1',
-                refresh: date === today ? '1' : undefined,
               },
               controller.signal,
             );

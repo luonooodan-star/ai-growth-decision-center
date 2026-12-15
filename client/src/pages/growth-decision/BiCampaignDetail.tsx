@@ -35,6 +35,12 @@ const readable = (day: BiDay | undefined, designer: boolean) =>
   available(day?.daily) && (designer || available(day?.revenue));
 const noEvents: BiPart = { rows: [], state: 'unsupported' };
 function preferAvailable(page: BiPart, history: BiPart) {
+  if (
+    available(page) &&
+    available(history) &&
+    (history.updatedAt || '') > (page.updatedAt || '')
+  )
+    return history;
   if (available(page)) return page;
   if (available(history)) return history;
   return page.updatedAt &&
@@ -67,7 +73,7 @@ export function BiCampaignDetail({
   const [history, setHistory] = useState<BiDay[]>([]);
   const [error, setError] = useState('');
   const [progress, setProgress] = useState('');
-  const [attempt, retry] = useState(0);
+  const [attempt, retry] = useState({ count: 0, force: false });
   const [loading, setLoading] = useState(false);
   const dates = useMemo(() => campaignHistoryDates(endDate), [endDate]);
   const pageDays = useMemo(() => {
@@ -108,23 +114,50 @@ export function BiCampaignDetail({
   );
   const accounts = [...new Set(matching.map((e) => e.accountId))];
   useEffect(() => {
-    if (!needsHistory || !row.campaignId) return;
+    if ((!needsHistory && !attempt.count) || !row.campaignId) return;
     const abort = new AbortController();
     setLoading(true);
     setError('');
     setProgress('正在读取系列历史');
-    void getBiCampaignHistory(
-      {
-        endDate,
-        appId: String(row.appId),
-        media: row.media,
-        campaignId: row.campaignId,
-      },
-      abort.signal,
-      (message) => {
+    const query = {
+      endDate,
+      appId: String(row.appId),
+      media: row.media,
+      campaignId: row.campaignId,
+    };
+    const load = async () => {
+      if (attempt.force)
+        return getBiCampaignHistory(
+          { ...query, refresh: '1' },
+          abort.signal,
+          setProgress,
+        );
+      try {
+        const cached = await getBiCampaignHistory(
+          { ...query, cacheOnly: '1' },
+          abort.signal,
+        );
+        if (abort.signal.aborted) return [];
+        setHistory(cached);
+        if (
+          cached.length === dates.length &&
+          cached.every((day) => readable(day, designer))
+        )
+          return cached;
+      } catch (error) {
+        if (
+          abort.signal.aborted ||
+          !axios.isAxiosError(error) ||
+          error.response?.status === 401 ||
+          error.response?.status === 403
+        )
+          throw error;
+      }
+      return getBiCampaignHistory(query, abort.signal, (message) => {
         if (!abort.signal.aborted) setProgress(message);
-      },
-    )
+      });
+    };
+    void load()
       .then((days) => {
         if (!abort.signal.aborted) setHistory(days);
       })
@@ -142,7 +175,16 @@ export function BiCampaignDetail({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [row.appId, row.media, row.campaignId, endDate, needsHistory, attempt]);
+  }, [
+    row.appId,
+    row.media,
+    row.campaignId,
+    endDate,
+    needsHistory,
+    attempt,
+    dates,
+    designer,
+  ]);
   const trend = dates.map((date) => {
     const page = pageDays.get(date);
     const fetched = history.find((day) => day.date === date);
@@ -150,8 +192,12 @@ export function BiCampaignDetail({
       page && fetched
         ? {
             ...page,
-            daily: preferAvailable(page.daily, fetched.daily),
-            revenue: preferAvailable(page.revenue, fetched.revenue),
+            daily: attempt.force
+              ? fetched.daily
+              : preferAvailable(page.daily, fetched.daily),
+            revenue: attempt.force
+              ? fetched.revenue
+              : preferAvailable(page.revenue, fetched.revenue),
           }
         : page || fetched;
     const parts = designer ? [day?.daily] : [day?.daily, day?.revenue];
@@ -161,10 +207,19 @@ export function BiCampaignDetail({
       row: day && biRows([day])[0],
       updatedAt: day?.daily.updatedAt,
       error: parts
-        .filter((p) => p && !available(p) && p.state !== 'unsupported')
+        .filter(
+          (p) =>
+            p &&
+            !available(p) &&
+            p.state !== 'unsupported' &&
+            (!loading || p.updatedAt),
+        )
         .map((p) => p?.message || '数据缺失或缓存过期')
         .join('；'),
-      pending: !day || (!designer && day.revenue.state === 'unsupported'),
+      pending:
+        !day ||
+        parts.some((p) => p?.state === 'missing') ||
+        (!designer && day.revenue.state === 'unsupported'),
     };
   });
   const ready = trend.filter((day) => day.ready).length;
@@ -219,24 +274,37 @@ export function BiCampaignDetail({
         <p className="text-xs text-slate-500">
           截至 {endDate} · 已读取 {ready}/7 天。
           {!designer && 'D0 为抓取时已入库数据。'}
-          {needsHistory && loading && progress}
+          {loading && progress}
         </p>
-        {needsHistory && error && (
+        {error && (
           <p role="alert" className="text-sm text-amber-800">
             {error}
           </p>
         )}
-        {needsHistory &&
-          !loading &&
-          (error || (history.length > 0 && ready < 7)) && (
+        {!loading && (
+          <div className="flex gap-2">
+            {(error || (history.length > 0 && ready < 7)) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  retry((old) => ({ count: old.count + 1, force: false }))
+                }
+              >
+                重试系列历史
+              </Button>
+            )}
             <Button
-              className="w-fit"
+              size="sm"
               variant="outline"
-              onClick={() => retry((n) => n + 1)}
+              onClick={() =>
+                retry((old) => ({ count: old.count + 1, force: true }))
+              }
             >
-              重试系列历史
+              重新拉取近 7 天
             </Button>
-          )}
+          </div>
+        )}
         <Table containerClassName="max-h-80 overflow-auto">
           <TableHeader className="sticky top-0 bg-slate-50">
             <TableRow>
@@ -270,7 +338,7 @@ export function BiCampaignDetail({
                 <TableCell className="max-w-56 whitespace-normal text-xs text-slate-500">
                   {d.error ||
                     (d.pending
-                      ? loading && needsHistory
+                      ? loading
                         ? '等待读取'
                         : '历史未取得'
                       : !d.row

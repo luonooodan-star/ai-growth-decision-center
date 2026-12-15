@@ -2,6 +2,7 @@ import type {
   GrowthFetchCheckpoint,
   GrowthFetchRun,
 } from '@shared/api.interface';
+import { reportCutoff } from './report-freshness';
 import { campaignHash } from './campaign-snapshots';
 import {
   dorisNumber,
@@ -154,7 +155,7 @@ export class DorisCompleteReader {
       throw new Error('汇总口径未能唯一确认');
     const fingerprint = campaignHash(before.rows || []);
     const directKey = this.key(primary, fingerprint);
-    const cached = this.cached(directKey);
+    const cached = this.cached(directKey, day);
     let result: DorisRow[];
     if (cached) {
       result = cached;
@@ -194,12 +195,13 @@ export class DorisCompleteReader {
     if (saturated(after) || campaignHash(after.rows || []) !== fingerprint)
       throw new Error('抓取期间上游汇总发生变化，保留旧快照，下一轮重新校验');
     this.validate(result, before.rows || [], metrics, cohort);
-    this.options.saveCheckpoint({
-      key: directKey,
-      productId: this.options.productId,
-      updatedAt: new Date().toISOString(),
-      rows: result,
-    });
+    if (!cached)
+      this.options.saveCheckpoint({
+        key: directKey,
+        productId: this.options.productId,
+        updatedAt: new Date().toISOString(),
+        rows: result,
+      });
     this.options.progress('fetching', `${day} ${label}：完整性校验通过`);
     return result;
   }
@@ -215,10 +217,13 @@ export class DorisCompleteReader {
       fingerprint,
     ]);
   }
-  private cached(key: string): DorisRow[] | undefined {
+  private cached(key: string, day?: string): DorisRow[] | undefined {
     if (!this.options.resume) return undefined;
     const saved = this.options.getCheckpoint(key);
-    return saved && Date.now() - Date.parse(saved.updatedAt) < 2 * 3600_000
+    // Verified full days also have a freshly checked aggregate fingerprint.
+    // Incomplete shards retain the short recovery window.
+    const cutoff = day ? reportCutoff(day) : Date.now() - 2 * 3600_000 + 1;
+    return saved && Date.parse(saved.updatedAt) >= cutoff
       ? saved.rows
       : undefined;
   }

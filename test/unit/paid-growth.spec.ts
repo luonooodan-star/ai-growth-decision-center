@@ -1,3 +1,4 @@
+import { reportCutoff } from '@server/modules/growth-decision/report-freshness';
 import { biRows } from '@shared/paid-growth';
 import type { BiDay } from '@shared/paid-growth.interface';
 import { completeBiQuery } from '@server/modules/growth-decision/paid-growth-query';
@@ -414,6 +415,103 @@ describe('BI persistence and product registration', () => {
       bi.campaignHistory({ ...q, campaignId: '' }),
     ).rejects.toThrow();
   });
+  test('rolling history reuses six verified days and reads just the new date after restart', async () => {
+    const query = jest.fn(async (_args: Record<string, unknown>) => ({
+      rows: [],
+    }));
+    const q = {
+      appId: '3',
+      media: 'tiktok',
+      campaignId: '1234',
+      endDate: '2026-09-10',
+    };
+    const bi = service(query);
+    await bi.campaignHistory(q);
+    query.mockClear();
+    const next = { ...q, endDate: '2026-09-11' };
+    const preview = await service(query).campaignHistory({
+      ...next,
+      cacheOnly: '1',
+    });
+    expect(preview.map((d) => d.daily.state)).toEqual([
+      ...Array(6).fill('cached'),
+      'missing',
+    ]);
+    expect(query).not.toHaveBeenCalled();
+    await service(query).campaignHistory(next);
+    expect(query).toHaveBeenCalledTimes(4);
+    for (const [args] of query.mock.calls)
+      expect(args).toMatchObject({
+        start_date: next.endDate,
+        end_date: next.endDate,
+      });
+    query.mockClear();
+    await bi.campaignHistory({ ...next, refresh: '1' });
+    expect(query).toHaveBeenCalledTimes(4);
+    expect(query.mock.calls[0][0]).toMatchObject({
+      start_date: '2026-09-05',
+      end_date: next.endDate,
+    });
+  });
+
+  test('campaign popup projects only matching records from the saved all-product day', async () => {
+    const query = jest.fn(async (args: Record<string, unknown>) => {
+      const filters = JSON.parse(String(args.filters_json));
+      const detail = (args.dimensions as string[]).includes('campaign_id');
+      const ids = Array.isArray(filters.metric_id)
+        ? filters.metric_id
+        : [filters.metric_id];
+      return {
+        rows: ids.flatMap((metric_id: string) =>
+          (detail ? ['42', '43'] : ['']).map((campaign_id) => ({
+            ...(detail
+              ? { app_id: 3, media_source: 'tiktok', campaign_id }
+              : {}),
+            ...(metric_id
+              ? { metric_id, metric_value: detail ? 5 : 10 }
+              : { spend: detail ? 10 : 20 }),
+          })),
+        ),
+      };
+    });
+    const bi = service(query);
+    await bi.day({
+      date: '2026-09-10',
+      level: 'campaigns',
+      levels: 'campaigns',
+    });
+    query.mockClear();
+    const history = await bi.campaignHistory({
+      appId: '3',
+      media: 'tiktok',
+      campaignId: '42',
+      endDate: '2026-09-10',
+      cacheOnly: '1',
+    });
+    expect(query).not.toHaveBeenCalled();
+    expect(history[6].daily.rows).toHaveLength(1);
+    expect(biRows([history[6]])[0]).toMatchObject({
+      campaignId: '42',
+      spend: 10,
+      revenue: 5,
+      d0Roas: 50,
+    });
+    expect(history[0].daily.state).toBe('missing');
+  });
+
+  test('Shanghai D0 cutoff stops advancing after a successful D+2 calibration, but D14 keeps advancing', () => {
+    const cutoff = (at: string, cohort = 0) =>
+      reportCutoff('2026-12-10', cohort, Date.parse(at));
+    expect(cutoff('2026-12-11T04:00Z')).toBe(
+      Date.parse('2026-12-11T03:00Z') + 1,
+    );
+    expect(cutoff('2026-12-12T01:59Z')).toBe(Date.parse('2026-12-11T02:00Z'));
+    expect(cutoff('2026-12-12T02:00Z')).toBe(Date.parse('2026-12-12T02:00Z'));
+    expect(cutoff('2027-01-12T02:00Z')).toBe(Date.parse('2026-12-12T02:00Z'));
+    expect(cutoff('2027-01-12T02:00Z', 14)).toBe(
+      Date.parse('2026-12-26T02:00Z'),
+    );
+  });
   test('campaign history classifies W2A per day and rejects out-of-scope rows', async () => {
     const q = {
       appId: '11',
@@ -722,7 +820,9 @@ describe('BI persistence and product registration', () => {
     });
     const s = service(query);
     const q = {
-      date: '2026-09-20',
+      date: new Date().toLocaleDateString('en-CA', {
+        timeZone: 'Asia/Shanghai',
+      }),
       level: 'overall' as const,
       appId: '11',
       media: 'facebook',

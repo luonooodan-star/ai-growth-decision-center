@@ -335,10 +335,6 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       setError('请选择 1～31 天；大范围请分月查询。');
       return;
     }
-    const yesterday = format(
-      paidGrowthQuickRange('yesterday').from,
-      'yyyy-MM-dd',
-    );
     void refreshStandards();
     controller.current?.abort();
     const abort = new AbortController();
@@ -428,7 +424,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                 levels: requestedLevels.join(','),
                 appId,
                 media,
-                refresh: refresh || date === yesterday ? '1' : undefined,
+                refresh: refresh ? '1' : undefined,
                 retryParts: retryParts?.length
                   ? retryParts.join(',')
                   : undefined,
