@@ -59,6 +59,7 @@ function createTasks(scope: string) {
             typeof j.path === 'string' &&
             [
               '/data',
+              '/data?comparison=1',
               '/roas',
               '/analysis/behavior',
               '/adjustments',

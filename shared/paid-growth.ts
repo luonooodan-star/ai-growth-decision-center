@@ -153,6 +153,10 @@ export function biRows(days: BiDay[]): BiRow[] {
           : day.level === 'products'
             ? '全部渠道'
             : String(raw.media_source || '未归因'),
+        buyer:
+          day.levels?.includes('optimizers') || day.level === 'optimizers'
+            ? String(raw.buyer_alias || '')
+            : undefined,
         label: day.levels
           ? groupedLabel(raw, day.levels)
           : String(

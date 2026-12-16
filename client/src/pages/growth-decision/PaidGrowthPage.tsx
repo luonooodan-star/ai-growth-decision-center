@@ -1,3 +1,5 @@
+import { QuickActions, PageLinks } from './ReportLinks';
+import { usePaidComparison } from './PaidComparison';
 import {
   SavedViews,
   dates,
@@ -317,6 +319,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const [search, setSearch] = useState('');
   const [metaEntities, setMetaEntities] = useState<MetaAdEntity[]>([]);
   const [metaFilter, setMetaFilter] = useState<MetaFilter>(null);
+  const [historyLength, setHistoryLength] = useState<7 | 30>(7);
   const [selectedCampaign, setSelectedCampaign] = useState<BiRow | null>(null);
   const [sort, setSort] = useState<keyof BiRow>(
     available.find((c) => c.key === initial?.sort)?.key ?? 'spend',
@@ -342,6 +345,27 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     if (lastEntry.current === location.key) return;
     lastEntry.current = location.key;
     const requested = new URLSearchParams(location.search);
+    if (requested.get('from') === 'roas') {
+      const a = requested.get('start'),
+        b = requested.get('end');
+      if (
+        a &&
+        b &&
+        Number.isFinite(Date.parse(a)) &&
+        Number.isFinite(Date.parse(b))
+      ) {
+        setStart(new Date(a + 'T00:00:00'));
+        setEnd(new Date(b + 'T00:00:00'));
+        setQuickPreset(null);
+      }
+      setLevels(
+        requested.get('buyer') ? ['optimizers'] : ['products', 'channels'],
+      );
+      setSearch(requested.get('buyer') || '');
+      setMetaFilter(null);
+      setBadOnly(false);
+      setCollapsed(false);
+    }
     if (!requested.has('appId') && !requested.has('media')) return;
     const product = requested.get('appId') || '';
     setAppId(product);
@@ -636,6 +660,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     () => (loadedMedia ? biChannelSpend(days, loadedMedia) : summary.spend),
     [days, loadedMedia, summary.spend],
   );
+  const comparison = usePaidComparison(
+    days,
+    appId,
+    media,
+    !designer &&
+      !busy &&
+      !!days.length &&
+      days.length === expectedDates.length &&
+      loadedScope === queryScope,
+  );
   const trendStandards = standards.filter(
     (p) =>
       String(p.dorisAppId) === trendScope?.appId &&
@@ -679,7 +713,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     const ids = new Set<string>();
     if (!designer && reportLevels.includes('campaigns')) {
       for (const row of rows) {
-        if (row.media.toLowerCase() === 'facebook' && row.campaignId)
+        if (
+          ['facebook', 'facebook_web'].includes(row.media.toLowerCase()) &&
+          row.campaignId
+        )
           ids.add(row.campaignId);
       }
     }
@@ -803,6 +840,19 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const selectedIndex = campaigns.findIndex(
     (r) => r.key === selectedCampaign?.key,
   );
+  const accountMap = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const item of metaEntities) {
+      if (!item.campaignId || !item.accountId) continue;
+      const account = item.accountId.replace(/^act_/, '');
+      const old = map.get(item.campaignId);
+      map.set(
+        item.campaignId,
+        old === undefined || old === account ? account : null,
+      );
+    }
+    return map;
+  }, [metaEntities]);
   const detailRows = useMemo(
     () =>
       filtered.slice(0, rowLimit).map((row) => {
@@ -817,11 +867,38 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             <TableCell
               className={`sticky left-0 z-10 w-[300px] min-w-[300px] max-w-[300px] border-r ${badRows.has(row) ? 'bg-red-50' : 'bg-white'}`}
             >
+              <QuickActions
+                row={row}
+                designer={designer}
+                productId={product?.productId}
+                scope={{
+                  appId: row.appId
+                    ? String(row.appId)
+                    : trendScope?.appId || '',
+                  media: row.media === '全部渠道' ? loadedMedia : row.media,
+                  start: days[0].date,
+                  end: days[days.length - 1].date,
+                  buyer: row.buyer,
+                  account:
+                    row.campaignId &&
+                    row.media.toLowerCase().startsWith('facebook')
+                      ? (accountMap.get(row.campaignId) ?? undefined)
+                      : undefined,
+                }}
+                copy={setCopied}
+                show={(length) => {
+                  setHistoryLength(length);
+                  setSelectedCampaign(row);
+                }}
+              />
               {row.campaignId && reportLevels.includes('campaigns') ? (
                 <button
                   title={row.label}
                   className="line-clamp-2 whitespace-normal break-all text-left font-medium text-blue-700 hover:underline"
-                  onClick={() => setSelectedCampaign(row)}
+                  onClick={() => {
+                    setHistoryLength(7);
+                    setSelectedCampaign(row);
+                  }}
                 >
                   {row.label}
                 </button>
@@ -840,7 +917,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               </p>
               {row.campaignName && row.campaignName !== row.label && (
                 <button
-                  onClick={() => setSelectedCampaign(row)}
+                  onClick={() => {
+                    setHistoryLength(7);
+                    setSelectedCampaign(row);
+                  }}
                   className="block max-w-96 whitespace-normal break-words text-left text-xs text-blue-600 hover:underline"
                 >
                   {row.campaignName}
@@ -909,6 +989,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       }),
     [
       filtered,
+      days,
+      trendScope,
+      loadedMedia,
+      accountMap,
       rowLimit,
       products,
       badRows,
@@ -1336,15 +1420,29 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           筛选已变化，下方仍显示 {loadedScope}，请点击查询数据。
         </p>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {!designer && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-white px-4 py-3">
+          {comparison.controls}
+          <PageLinks
+            scope={{ appId, media, start: dayKey(start), end: dayKey(end) }}
+          />
+        </div>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
           ['消耗 ($)', displayedSpend],
           ['Adjust 安装', summary.installs],
           ['当前 D0 收入 ($)', summary.revenue],
           ['当前 D0 ROAS (%)', summary.d0Roas],
+          [
+            'Adjust CPI ($)',
+            summary.installs && summary.spend !== null
+              ? summary.spend / summary.installs
+              : null,
+          ],
         ]
           .filter((_, index) => !designer || index < 2)
-          .map(([label, value]) => (
+          .map(([label, value], index) => (
             <section
               key={String(label)}
               className="rounded-2xl border bg-white p-5"
@@ -1357,6 +1455,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               <p className="mt-2 text-2xl font-semibold tabular-nums">
                 {number(value as number | null)}
               </p>
+              {comparison.line(index)}
               <p className="mt-1 text-xs text-slate-400">
                 {busy
                   ? '读取尚未完成，当前为已返回范围'
@@ -1612,7 +1711,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       </section>
       {active && selectedCampaign && (
         <BiCampaignDetail
-          key={`${selectedCampaign.appId}:${selectedCampaign.media}:${selectedCampaign.campaignId}:${days.at(-1)?.date}:${role}`}
+          key={`${historyLength}:${selectedCampaign.appId}:${selectedCampaign.media}:${selectedCampaign.campaignId}:${days.at(-1)?.date}:${role}`}
           previous={
             selectedIndex > 0
               ? () => setSelectedCampaign(campaigns[selectedIndex - 1])
@@ -1623,6 +1722,8 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               ? () => setSelectedCampaign(campaigns[selectedIndex + 1])
               : undefined
           }
+          length={historyLength}
+          changeLength={setHistoryLength}
           row={selectedCampaign}
           detailDays={days}
           entities={metaEntities}

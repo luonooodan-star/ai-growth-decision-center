@@ -1,3 +1,4 @@
+import { recordSpend, type SpendHistory } from '@shared/balance-risk';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import {
   Logger,
@@ -34,6 +35,7 @@ const accountAssignees = new Map<string, string>([
 ]);
 
 type Balance = {
+  averageSpend?: number;
   webBudget?: WebBudget;
   webBudgetError?: string;
   centers?: string[];
@@ -47,6 +49,7 @@ type Balance = {
   reminder: boolean;
 };
 type Snapshot = {
+  history?: SpendHistory;
   summaries?: string[];
   attemptedAt?: string;
   slot: number;
@@ -384,6 +387,35 @@ export class TikTokBalanceController {
         state.error = [state.error, '无法读取公司 Mac 的网页预算配置']
           .filter(Boolean)
           .join('；');
+      }
+      if (freshRows.length) {
+        const history: SpendHistory = {};
+        for (const row of freshRows) {
+          const prior = state.history?.[row.id];
+          if (prior) history[row.id] = prior;
+          const b = row.webBudget;
+          if (
+            !b ||
+            row.webBudgetError ||
+            b.period === '每日' ||
+            !b.spent.trim()
+          )
+            continue;
+          const at = Date.parse(b.updatedAt);
+          if (!Number.isFinite(at)) continue;
+          const cycle =
+            b.period === '每月'
+              ? new Date(at + 8 * 3600000).toISOString().slice(0, 7)
+              : b.total;
+          row.averageSpend = recordSpend(
+            history,
+            row.id,
+            [b.currency, b.period, cycle].join(':'),
+            at,
+            Number(b.spent),
+          );
+        }
+        state.history = history;
       }
       await save();
     }

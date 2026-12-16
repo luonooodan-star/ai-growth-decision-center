@@ -37,6 +37,8 @@ const Day = ({ row }: { row: CampaignDailySnapshot }) => (
 
 export default function MetaOperationsPage() {
   const [params] = useSearchParams();
+  const campaignId = params.get('campaignId') || undefined,
+    accountId = params.get('accountId') || undefined;
   const productId = params.get('productId') || undefined;
   const [conflictsOnly, setConflictsOnly] = useState(false);
   const [reasons, setReasons] = useState<Record<string, string>>({});
@@ -49,7 +51,7 @@ export default function MetaOperationsPage() {
   useEffect(() => {
     let active = true;
     setBusy(true);
-    getMetaOperations(page, filter, productId)
+    getMetaOperations(page, filter, productId, campaignId, accountId)
       .then((result) => {
         if (active) {
           setData(result);
@@ -65,7 +67,7 @@ export default function MetaOperationsPage() {
     return () => {
       active = false;
     };
-  }, [page, refresh, filter, productId]);
+  }, [page, refresh, filter, productId, campaignId, accountId]);
   return (
     <div className="mx-auto max-w-[1540px] space-y-6 px-5 py-8 lg:px-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -98,6 +100,16 @@ export default function MetaOperationsPage() {
         后台直接操作的变更不会自动记录。调整当日不参与前后完整日对照。
       </p>
       <div className="flex flex-wrap gap-2">
+        {(accountId || campaignId) && (
+          <Link
+            className="rounded-lg border bg-blue-50 px-3 py-2 text-sm text-blue-700"
+            onClick={() => setPage(1)}
+            to="/operations"
+          >
+            {accountId && '账户 ' + accountId}{' '}
+            {campaignId && '系列 ' + campaignId} · 清除筛选 ×
+          </Link>
+        )}
         {productId && (
           <Link
             className="rounded-lg border px-3 py-2 text-sm text-blue-600"

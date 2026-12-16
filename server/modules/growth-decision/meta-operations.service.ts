@@ -398,12 +398,19 @@ export class MetaOperationsService {
     page = 1,
     category?: string,
     productId?: string,
+    campaignId?: string,
+    accountId?: string,
   ): MetaOperationOverview {
     const operations = this.linkedOperations();
     const filtered = operations.filter(
       (op) =>
         (!category || category === 'all' || op.category === category) &&
-        (!productId || op.productId === productId),
+        (!productId || op.productId === productId) &&
+        (!campaignId || op.campaignId === campaignId) &&
+        (!accountId ||
+          (typeof accountId === 'string' &&
+            op.accountId.replace(/^act_/, '') ===
+              accountId.replace(/^act_/, ''))),
     );
     const safePage = Number.isSafeInteger(page) && page > 0 ? page : 1;
     const histories = new Map<string, CampaignDailySnapshot[]>();

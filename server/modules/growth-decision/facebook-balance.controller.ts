@@ -1,3 +1,4 @@
+import { recordSpend, type SpendHistory } from '@shared/balance-risk';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { facebookBalanceSource } from '@shared/facebook-balances';
 import {
@@ -25,9 +26,10 @@ import { readCenterRole } from '../../common/utils/center-role';
 import { MetaAdjustmentService } from './meta-adjustment.service';
 
 type Snapshot = {
+  history?: SpendHistory;
   slot: number;
   binding: number;
-  rows: FacebookBalanceRow[];
+  rows: (FacebookBalanceRow & { averageSpend?: number })[];
   updatedAt?: string;
   error?: string;
 };
@@ -110,6 +112,10 @@ export class FacebookBalanceController {
   }
 
   private async viewerReport(force: boolean) {
+    const { history, ...report } = await this.authorizedReport(force);
+    return report;
+  }
+  private async authorizedReport(force: boolean) {
     const viewer = centerIdentity.getStore();
     if (!viewer) throw new UnauthorizedException('请登录决策中心');
     const source = facebookBalanceSource(viewer);
@@ -182,9 +188,29 @@ export class FacebookBalanceController {
           throw new Error('Meta 返回重复分页游标，账户清单未更新');
         if (after) cursors.add(after);
       } while (after);
+      const history: SpendHistory = {};
+      const now = Date.now();
+      const rows = [...accounts.values()].map((row) => {
+        if (
+          !row.amount_spent ||
+          !Number.isSafeInteger(Number(row.amount_spent))
+        )
+          return row;
+        const prior = snapshot.history?.[row.id];
+        if (prior) history[row.id] = prior;
+        const averageSpend = recordSpend(
+          history,
+          row.id,
+          ownerId + ':' + row.currency,
+          now,
+          Number(row.amount_spent),
+        );
+        return averageSpend ? { ...row, averageSpend } : row;
+      });
       snapshot = {
         ...snapshot,
-        rows: [...accounts.values()],
+        history,
+        rows,
         updatedAt: new Date().toISOString(),
         error: undefined,
       };

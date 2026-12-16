@@ -45,7 +45,15 @@ export class MetaOperationsController {
     @Query('page') page?: string,
     @Query('category') category?: string,
     @Query('productId') productId?: string,
+    @Query('campaignId') campaignId?: string,
+    @Query('accountId') accountId?: string,
   ) {
-    return this.service.overview(Number(page || 1), category, productId);
+    return this.service.overview(
+      Number(page || 1),
+      category,
+      productId,
+      campaignId,
+      accountId,
+    );
   }
 }

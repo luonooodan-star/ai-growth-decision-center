@@ -4,7 +4,7 @@ import {
   saveStored,
   useWorkspaceScope,
 } from '@/components/WorkspaceTasks';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import type { BuyerChannelOption } from '@shared/buyer-channel-options';
 import { getRoasReport } from '../../api/paid-growth';
 import type { BiProduct } from '@shared/paid-growth.interface';
@@ -102,6 +102,27 @@ function ReportPage({ behavior }: { behavior: boolean }) {
   );
   const [buyer, setBuyer] = useState(restore?.buyer ?? ''),
     [channel, setChannel] = useState(restore?.channel ?? '');
+  useEffect(() => {
+    if (!visible || behavior) return;
+    const q = new URLSearchParams(location.search);
+    if (q.get('from') !== 'paid') return;
+    const a = q.get('start') || '',
+      b = q.get('end') || '';
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(a) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(b) ||
+      !Number.isFinite(Date.parse(a) + Date.parse(b)) ||
+      a > b ||
+      b > format(windowEnd, 'yyyy-MM-dd') ||
+      Date.parse(b) - Date.parse(a) > 30 * 86400000
+    )
+      return;
+    setFrom(new Date(a + 'T00:00:00'));
+    setTo(new Date(b + 'T00:00:00'));
+    setPlatform(q.get('platform') === 'ios' ? 'ios' : 'android');
+    setBuyer(q.get('buyer') || '');
+    setChannel(q.get('channel') || '');
+  }, [location, visible, behavior, windowEnd]);
   const [roas, setRoas] = useState<RoasReport>(),
     [report, setReport] = useState<CreativeAnalysisReport>();
   const [channelCatalog, setChannelCatalog] = useState<BiProduct[]>([]);
@@ -171,11 +192,15 @@ function ReportPage({ behavior }: { behavior: boolean }) {
       !behavior &&
       channel &&
       catalogReady &&
+      !(
+        new URLSearchParams(location.search).get('channel') === channel &&
+        location.pathname === '/roas'
+      ) &&
       !busy &&
       !availableRoasChannels.includes(channel)
     )
       setChannel('');
-  }, [behavior, channel, availableRoasChannels, catalogReady, busy]);
+  }, [behavior, channel, availableRoasChannels, catalogReady, busy, location]);
   const [loadedRoasScope, setLoadedRoasScope] = useState<{
     start: string;
     end: string;
@@ -482,7 +507,13 @@ function ReportPage({ behavior }: { behavior: boolean }) {
       </div>
       <ReferenceReportFilters
         value={{ platform, buyer, channel, from, to }}
-        channels={behavior ? undefined : availableRoasChannels}
+        channels={
+          behavior
+            ? undefined
+            : channel && !availableRoasChannels.includes(channel)
+              ? [...availableRoasChannels, channel]
+              : availableRoasChannels
+        }
         min={windowStart}
         max={windowEnd}
         change={(v) => {
@@ -494,6 +525,24 @@ function ReportPage({ behavior }: { behavior: boolean }) {
         }}
       />
       <div className="flex flex-wrap items-center gap-3">
+        {!behavior && platform !== 'all' && (
+          <Link
+            className="text-sm text-blue-700"
+            to={
+              '/data?' +
+              new URLSearchParams({
+                from: 'roas',
+                appId: platform === 'ios' ? '3' : '12',
+                media: channel,
+                buyer,
+                start: scope.start,
+                end: scope.end,
+              })
+            }
+          >
+            查看投放明细 ↗
+          </Link>
+        )}
         <button className={button} disabled={busy} onClick={() => void query()}>
           查询数据
         </button>

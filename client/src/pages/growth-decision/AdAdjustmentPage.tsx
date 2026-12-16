@@ -76,14 +76,14 @@ export default function AdAdjustmentPage() {
   useEffect(() => {
     if (location.pathname !== '/adjustments') return;
     const params = new URLSearchParams(location.search);
-    if (!params.has('campaign')) return;
+    if (!params.has('campaign') && params.get('from') !== 'paid') return;
     setAppId(params.get('appId') || '');
     setMedia(params.get('media') || '');
     setSearch(params.get('campaign') || '');
     setStatus('all');
     setAccount('');
     setCountry('');
-    setOptimizer('');
+    setOptimizer(params.get('buyer') || '');
   }, [location]);
   const {
     days,
@@ -143,7 +143,12 @@ export default function AdAdjustmentPage() {
   }, [metadataRevision, catalogs]);
   useEffect(() => {
     setAccount('');
-    setOptimizer('');
+    const q = new URLSearchParams(location.search);
+    setOptimizer(
+      q.get('appId') === appId && q.get('media') === media
+        ? q.get('buyer') || ''
+        : '',
+    );
     setCountry('');
   }, [appId, media]);
   useEffect(() => {

@@ -1,3 +1,7 @@
+import { facebookBalanceProduct as accountProduct } from '@shared/facebook-balances';
+import { useLocation } from 'react-router-dom';
+import { balanceOwner, balanceRisk } from '@shared/balance-risk';
+import { useWarnings, RiskCells } from './BalanceWarnings';
 import { useTask } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -13,6 +17,7 @@ type Report =
       updatedAt?: string;
       rows: {
         id: string;
+        averageSpend?: number;
         name: string;
         centers?: string[];
         owner?: string;
@@ -104,9 +109,20 @@ export default function TikTokBalancePage() {
     () => pending.current?.abort(),
     () => void refresh(),
   );
+  const location = useLocation();
   const query = keyword.trim().toLowerCase();
-  const matches = report?.configured
+  const [product, setProduct] = useState('');
+  const products = report?.configured
+    ? [
+        ...new Set(
+          report.rows.map((r) => accountProduct(r.name)).filter(Boolean),
+        ),
+      ]
+    : [];
+  const selected = products.includes(product) ? product : '';
+  const filtered = report?.configured
     ? report.rows
+        .filter((row) => !selected || accountProduct(row.name) === selected)
         .filter(
           (row) =>
             row.id.includes(query) ||
@@ -117,6 +133,41 @@ export default function TikTokBalancePage() {
         )
         .sort((a, b) => remainingBudget(b) - remainingBudget(a))
     : [];
+  const {
+    rows: matches,
+    controls,
+    risks,
+    reset,
+  } = useWarnings(filtered, (row) => {
+    const b = row.webBudget;
+    const raw =
+      b?.remaining ??
+      row.remaining ??
+      (!row.detailBalance ? row.balance : null);
+    const value = raw?.trim() ? Number(raw.replace(/,/g, '')) : NaN;
+    return balanceRisk({
+      left: Number.isFinite(value) ? value : null,
+      currency: b?.currency || row.currency,
+      owner: row.assignee || balanceOwner(row.name),
+      average: row.averageSpend,
+      failed: !!row.webBudgetError || !!error,
+      reminder: row.reminder,
+      updated:
+        b?.updatedAt || (report?.configured ? report.updatedAt : undefined),
+    });
+  });
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (
+      location.pathname !== '/balances' ||
+      q.get('channel') === 'fb' ||
+      !q.has('from')
+    )
+      return;
+    setProduct(q.get('product') || '');
+    setKeyword(q.get('account') || q.get('buyer') || '');
+    reset();
+  }, [location]);
   return (
     <section className="mx-auto max-w-6xl space-y-5 px-5 py-8">
       <div className="flex items-center justify-between gap-4">
@@ -147,8 +198,27 @@ export default function TikTokBalancePage() {
           ，录入上传工具的 Token 后刷新。
         </div>
       )}
+      {report?.configured && controls}
       {report?.configured && (
         <div className="overflow-x-auto rounded-xl border bg-white">
+          {products.length > 0 && (
+            <select
+              aria-label="TT 产品"
+              className="ml-3 rounded-md border p-2 text-sm"
+              value={selected}
+              onChange={(e) => setProduct(e.target.value)}
+            >
+              <option value="">全部产品</option>
+              {products.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          )}
+          {product && !selected && (
+            <span className="ml-3 text-xs text-amber-700">
+              账户名称未识别到 {product}，已保留全部产品
+            </span>
+          )}
           <input
             aria-label="筛选账户"
             placeholder="输入归属人、账户名称、ID 或 BC"
@@ -179,6 +249,8 @@ export default function TikTokBalancePage() {
                   '币种',
                   '余额',
                   '账户剩余预算',
+                  '近 3 天日均消耗',
+                  '预计可投 / 预警',
                 ].map((h) => (
                   <th
                     key={h}
@@ -196,7 +268,7 @@ export default function TikTokBalancePage() {
                 <tr key={row.id} className="border-t">
                   <td className="p-3">{row.centers?.join('、') || '—'}</td>
                   <td className="p-3">{row.owner || '—'}</td>
-                  <td className="p-3">{row.assignee || '—'}</td>
+                  <td className="p-3">{risks.get(row)?.owner || '—'}</td>
                   <td className="p-3">{row.name || '—'}</td>
                   <td className="p-3">{row.id}</td>
                   <td className="p-3">{row.currency || '—'}</td>
@@ -238,13 +310,16 @@ export default function TikTokBalancePage() {
                       </small>
                     )}
                   </td>
+                  <RiskCells risk={risks.get(row)!} />
                 </tr>
               ))}
             </tbody>
           </table>
           {!matches.length && (
             <p className="p-5 text-sm">
-              {query ? '没有匹配的账户。' : '暂无账户余额记录。'}
+              {query || filtered.length
+                ? '没有匹配的账户。'
+                : '暂无账户余额记录。'}
             </p>
           )}
         </div>

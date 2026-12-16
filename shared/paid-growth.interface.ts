@@ -56,6 +56,7 @@ export interface BiQuery {
   retryParts?: string;
 }
 export interface BiCampaignHistoryQuery {
+  window?: '7' | '30';
   cacheOnly?: string;
   refresh?: string;
   endDate: string;
@@ -63,13 +64,17 @@ export interface BiCampaignHistoryQuery {
   media: string;
   campaignId: string;
 }
-export function campaignHistoryDates(endDate: string): string[] {
+export function campaignHistoryDates(
+  endDate: string,
+  length: 7 | 30 = 7,
+): string[] {
   const end = Date.parse(endDate);
-  return Array.from({ length: 7 }, (_, i) =>
-    new Date(end - (6 - i) * 86400000).toISOString().slice(0, 10),
+  return Array.from({ length }, (_, i) =>
+    new Date(end - (length - 1 - i) * 86400000).toISOString().slice(0, 10),
   );
 }
 export interface BiRow {
+  buyer?: string;
   key: string;
   appId: number;
   appName: string;

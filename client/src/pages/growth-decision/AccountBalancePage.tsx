@@ -1,3 +1,6 @@
+import { useLocation } from 'react-router-dom';
+import { balanceOwner, balanceRisk } from '@shared/balance-risk';
+import { useWarnings, RiskCells } from './BalanceWarnings';
 import { useTask } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useEffect, useRef, useState } from 'react';
@@ -13,7 +16,7 @@ import { useAuthorization } from '@/components/AuthorizationContext';
 import TikTokBalancePage from './TikTokBalancePage';
 
 type Report = {
-  rows: FacebookBalanceRow[];
+  rows: (FacebookBalanceRow & { averageSpend?: number })[];
   updatedAt?: string;
   error?: string;
 };
@@ -128,6 +131,7 @@ function FacebookBalances() {
     () => pending.current?.abort(),
     () => void load(),
   );
+  const location = useLocation();
   const query = keyword.trim().toLowerCase();
   const products = [
     ...new Set(
@@ -136,7 +140,7 @@ function FacebookBalances() {
         .filter(Boolean),
     ),
   ].sort();
-  const rows =
+  const filtered =
     report?.rows
       .filter(
         (row) =>
@@ -145,6 +149,40 @@ function FacebookBalances() {
             ('act_' + row.id).includes(query)),
       )
       .sort(compareRemaining) || [];
+  const { rows, controls, risks, reset } = useWarnings(filtered, (r) => {
+    const value = remaining(r);
+    const scale = centCurrencies.has(r.currency)
+      ? 100
+      : wholeCurrencies.has(r.currency)
+        ? 1
+        : 0;
+    return balanceRisk({
+      left:
+        typeof value === 'bigint' &&
+        scale &&
+        Number.isSafeInteger(Number(value))
+          ? Number(value) / scale
+          : null,
+      currency: r.currency,
+      owner: balanceOwner(r.name),
+      average: scale && r.averageSpend ? r.averageSpend / scale : undefined,
+      unlimited: value === '无上限',
+      failed: !!error,
+      updated: report?.updatedAt,
+    });
+  });
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (
+      location.pathname !== '/balances' ||
+      q.get('channel') !== 'fb' ||
+      !q.has('from')
+    )
+      return;
+    setProduct(q.get('product') || '');
+    setKeyword(q.get('account') || q.get('buyer') || '');
+    reset();
+  }, [location]);
   return (
     <section className="mx-auto max-w-6xl space-y-5 px-5 py-8">
       <div className="flex items-center justify-between gap-4">
@@ -207,6 +245,7 @@ function FacebookBalances() {
           />
         </label>
       </div>
+      {controls}
       {report?.updatedAt && (
         <p className="text-sm text-slate-500">
           显示 {rows.length} / {report.rows.length} 个账户 · 最近更新{' '}
@@ -224,6 +263,8 @@ function FacebookBalances() {
                 '花费上限',
                 '已花费',
                 '剩余额度',
+                '近 3 天日均消耗',
+                '预计可投 / 预警',
               ].map((h) => (
                 <th
                   className="border-b p-3"
@@ -241,7 +282,9 @@ function FacebookBalances() {
               <tr key={r.id}>
                 <td className="border-b p-3">
                   {r.name || '未命名账户'}
-                  <div className="text-slate-500">{r.id}</div>
+                  <div className="text-slate-500">
+                    {r.id} · {risks.get(r)?.owner || '未分配'}
+                  </div>
                 </td>
                 {[
                   r.currency || '未返回',
@@ -256,6 +299,7 @@ function FacebookBalances() {
                     {v}
                   </td>
                 ))}
+                <RiskCells risk={risks.get(r)!} account={r.id} />
               </tr>
             ))}
           </tbody>
@@ -263,7 +307,7 @@ function FacebookBalances() {
       </div>
       {!busy && !error && !rows.length && (
         <p>
-          {query || product
+          {query || product || filtered.length
             ? '没有匹配的账户'
             : shared
               ? 'growth 的 Meta 授权未返回广告账户'

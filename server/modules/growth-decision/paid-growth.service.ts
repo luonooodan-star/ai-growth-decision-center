@@ -1,3 +1,10 @@
+import {
+  snapshotTime,
+  shanghaiDate,
+  pointBucket,
+  totalsFor,
+  type Totals,
+} from '@shared/paid-comparison';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { reportCutoff } from './report-freshness';
 import { BadRequestException, Injectable } from '@nestjs/common';
@@ -115,6 +122,36 @@ export class PaidGrowthService {
     private readonly fetcher: GrowthDataFetchService,
     private readonly growth: GrowthDecisionService,
   ) {}
+
+  private pointKey(q: BiQuery, at: number) {
+    return (
+      personalScopeKey() +
+      ':intraday:v1:' +
+      JSON.stringify([
+        q.appId || '',
+        q.media || '',
+        q.levels || q.level,
+        pointBucket(at),
+      ])
+    );
+  }
+  intraday(q: BiQuery & { at: string }): Totals | null {
+    validateBiQuery(q);
+    const at = Number(q.at);
+    if (
+      !Number.isSafeInteger(at) ||
+      Math.abs(at) > 8e15 ||
+      shanghaiDate(at) !== q.date
+    )
+      return null;
+    const saved = this.database.getBiCache(this.pointKey(q, at));
+    if (!saved) return null;
+    try {
+      return JSON.parse(saved).totals ?? null;
+    } catch {
+      return null;
+    }
+  }
 
   async day(q: BiQuery, progress?: (message: string) => void): Promise<BiDay> {
     validateBiQuery(q);
@@ -245,7 +282,7 @@ export class PaidGrowthService {
       : undefined;
     const revenue = classifiedMediaPart(revenueRaw, q.media, campaignChannels);
     const events = classifiedMediaPart(eventsRaw, q.media, campaignChannels);
-    return {
+    const result: BiDay = {
       date: q.date,
       level: q.level,
       ...(q.levels ? { levels } : {}),
@@ -254,6 +291,33 @@ export class PaidGrowthService {
       revenue,
       events,
     };
+    const at = snapshotTime(result);
+    if (
+      at !== null &&
+      q.date === shanghaiDate(Date.now()) &&
+      ['fresh', 'cached'].includes(daily.state)
+    ) {
+      try {
+        const key = this.pointKey(q, at);
+        const saved = this.database.getBiCache(key);
+        if (saved && JSON.parse(saved).totals.revenue !== null) return result;
+        const totals = totalsFor([result], q.media || '');
+        const revenueAt = Date.parse(revenue.updatedAt || '');
+        if (
+          !Number.isFinite(revenueAt) ||
+          pointBucket(revenueAt) !== pointBucket(at)
+        )
+          totals.revenue = null;
+        if (!saved || totals.revenue !== null)
+          this.database.saveBiCache(
+            key,
+            JSON.stringify({ updatedAt: daily.updatedAt, totals }),
+          );
+      } catch {
+        /* Optional snapshots must never interrupt a successful report. */
+      }
+    }
+    return result;
   }
 
   async campaignHistory(q: BiCampaignHistoryQuery): Promise<BiDay[]> {
@@ -272,7 +336,7 @@ export class PaidGrowthService {
       q.campaignId.length > 256
     )
       throw new BadRequestException('请指定产品、渠道和广告系列 ID');
-    const dates = campaignHistoryDates(q.endDate);
+    const dates = campaignHistoryDates(q.endDate, q.window === '30' ? 30 : 7);
     const username = centerIdentity.getStore();
     const designer = username
       ? (await readCenterRole(username)) === 'designer'

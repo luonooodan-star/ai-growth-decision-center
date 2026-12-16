@@ -35,6 +35,9 @@ export class PaidGrowthController {
       this.service.day(query, progress),
     );
   }
+  @Get('intraday') intraday(@Query() q: BiQuery & { at: string }) {
+    return { totals: this.service.intraday(q) };
+  }
   @Get('campaign-history') campaignHistory(
     @Query() query: BiCampaignHistoryQuery,
     @Headers('x-report-wait') ticket?: string,

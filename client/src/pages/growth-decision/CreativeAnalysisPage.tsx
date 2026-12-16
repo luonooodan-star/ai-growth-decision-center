@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom';
 import AnalysisTabs from './AnalysisTabs';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
@@ -338,6 +339,23 @@ export default function CreativeAnalysisPage() {
   const [country, setCountry] = useState('');
   const [platform, setPlatform] = useState('all');
   const [source, setSource] = useState<'all' | 'meta'>('meta');
+  const location = useLocation();
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (q.get('from') !== 'paid') return;
+    const start = q.get('start') || '',
+      end = q.get('end') || '';
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(start) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(end) ||
+      !Number.isFinite(Date.parse(start) + Date.parse(end))
+    )
+      return;
+    setQueryPlatform(q.get('platform') === 'ios' ? 'ios' : 'android');
+    setFrom(new Date(start + 'T00:00:00'));
+    setTo(new Date(end + 'T00:00:00'));
+    setSource(q.get('media')?.startsWith('facebook') ? 'meta' : 'all');
+  }, [location]);
   const [tags, setTags] = useState<string[]>([]);
   const [tagSearch, setTagSearch] = useState('');
   const [tagGroup, setTagGroup] = useState('');

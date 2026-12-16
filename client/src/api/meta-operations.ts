@@ -31,11 +31,13 @@ export async function getMetaOperations(
   page = 1,
   category = 'all',
   productId?: string,
+  campaignId?: string,
+  accountId?: string,
 ): Promise<MetaOperationOverview> {
   return (
     await axios.get<MetaOperationOverview>(
       '/api/growth-decision/meta-operations',
-      { params: { page, category, productId } },
+      { params: { page, category, productId, campaignId, accountId } },
     )
   ).data;
 }

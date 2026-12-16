@@ -63,6 +63,12 @@ describe('Meta read-only operation lifecycle', () => {
     if (previous === undefined) delete process.env.GROWTH_DATABASE_PATH;
     else process.env.GROWTH_DATABASE_PATH = previous;
   });
+  it('filters by campaign and account before pagination', () => {
+    service.import({ operations: [input] });
+    expect(service.overview(1, 'all', undefined, input.campaignId, 'act_' + input.accountId).total).toBe(1);
+    expect(service.overview(1, 'all', undefined, input.campaignId, '999').total).toBe(0);
+    expect(service.overview(1, 'all', undefined, '999').total).toBe(0);
+  });
   it('deduplicates overlapping imports and creates only one actual-operation experiment', () => {
     db.saveCampaignSnapshot(snapshot('2026-01-04'));
     expect(service.import({ operations: [input] }).inserted).toBe(1);

@@ -49,6 +49,8 @@ const display = (value: number | null | undefined) =>
 
 export function BiCampaignDetail({
   row,
+  length,
+  changeLength,
   detailDays,
   entities,
   endDate,
@@ -58,6 +60,8 @@ export function BiCampaignDetail({
   next,
 }: {
   row: BiRow;
+  length: 7 | 30;
+  changeLength: (length: 7 | 30) => void;
   detailDays: BiDay[];
   entities: MetaAdEntity[];
   endDate: string;
@@ -81,7 +85,10 @@ export function BiCampaignDetail({
   const [progress, setProgress] = useState('');
   const [attempt, retry] = useState({ count: 0, force: false });
   const [loading, setLoading] = useState(false);
-  const dates = useMemo(() => campaignHistoryDates(endDate), [endDate]);
+  const dates = useMemo(
+    () => campaignHistoryDates(endDate, length),
+    [endDate, length],
+  );
   const pageDays = useMemo(() => {
     const select = (part: BiPart): BiPart => ({
       ...part,
@@ -126,6 +133,7 @@ export function BiCampaignDetail({
     setError('');
     setProgress('正在读取系列历史');
     const query = {
+      window: length === 30 ? ('30' as const) : ('7' as const),
       endDate,
       appId: String(row.appId),
       media: row.media,
@@ -272,7 +280,7 @@ export function BiCampaignDetail({
           {row.campaignName || row.label}
         </h2>
         <p className="text-xs text-slate-500">
-          归属与近 7 天历史数据 · 与投放明细口径一致，不生成分析结论
+          归属与近 {length} 天历史数据 · 与投放明细口径一致，不生成分析结论
         </p>
       </div>
       <div className="grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
@@ -308,7 +316,7 @@ export function BiCampaignDetail({
         </div>
       )}
       <p className="text-xs text-slate-500">
-        截至 {endDate} · 已读取 {ready}/7 天。
+        截至 {endDate} · 已读取 {ready}/{length} 天。
         {!designer && 'D0 为抓取时已入库数据。'}
         {loading && progress}
       </p>
@@ -319,7 +327,7 @@ export function BiCampaignDetail({
       )}
       {!loading && (
         <div className="flex gap-2">
-          {(error || (history.length > 0 && ready < 7)) && (
+          {(error || (history.length > 0 && ready < length)) && (
             <Button
               size="sm"
               variant="outline"
@@ -337,7 +345,7 @@ export function BiCampaignDetail({
               retry((old) => ({ count: old.count + 1, force: true }))
             }
           >
-            重新拉取近 7 天
+            重新拉取近 {length} 天
           </Button>
         </div>
       )}
@@ -351,12 +359,12 @@ export function BiCampaignDetail({
                 key={field}
                 className="rounded-xl border p-3 text-xs text-slate-500"
               >
-                {field === 'spend' ? '近 7 天消耗 ($)' : '近 7 天 D0 ROAS (%)'}
-                <div className="mt-2 flex h-20 gap-1">
+                近 {length} 天{field === 'spend' ? '消耗 ($)' : 'D0 ROAS (%)'}
+                <div className="mt-2 flex h-24 gap-1 overflow-x-auto">
                   {values.map((v, i) => (
                     <div
                       key={trend[i].date}
-                      className="flex flex-1 flex-col justify-end gap-1 text-center"
+                      className="flex min-w-9 flex-1 flex-col justify-end gap-1 text-center"
                       title={trend[i].date + ' · ' + display(v)}
                     >
                       <div className="flex h-14 items-end justify-center">
@@ -384,6 +392,32 @@ export function BiCampaignDetail({
             );
           },
         )}
+      </div>
+      <div className="flex gap-3 text-sm text-blue-700">
+        <button onClick={() => changeLength(length === 7 ? 30 : 7)}>
+          切换近 {length === 7 ? 30 : 7} 天
+        </button>
+        {!designer && accounts.length === 1 && (
+          <Link
+            to={
+              '/balances?from=paid&channel=fb&account=' +
+              encodeURIComponent(accounts[0].replace(/^act_/, ''))
+            }
+          >
+            查看账户剩余额度
+          </Link>
+        )}
+        {!designer &&
+          row.campaignId &&
+          row.media.toLowerCase() === 'facebook' && (
+            <Link
+              to={
+                '/operations?campaignId=' + encodeURIComponent(row.campaignId)
+              }
+            >
+              历史操作
+            </Link>
+          )}
       </div>
       <Table containerClassName="max-h-80 overflow-auto">
         <TableHeader className="sticky top-0 bg-slate-50">
