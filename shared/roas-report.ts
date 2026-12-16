@@ -116,3 +116,39 @@ export function buildRoasReport(
       (a, b) => b.date.localeCompare(a.date) || a.buyer.localeCompare(b.buyer),
     );
 }
+
+/** Never average percentages or treat unknown revenue as zero. */
+export function roasTotals(rows: RoasRow[]) {
+  const spend = rows.reduce((sum, row) => sum + row.spend, 0);
+  const days = Array.from({ length: 15 }, (_, index) => {
+    let revenue = 0,
+      cost = 0,
+      count = 0,
+      matureRevenue = 0,
+      matureCost = 0,
+      matureCount = 0;
+    for (const row of rows) {
+      const day = row.days[index];
+      if (!day || !Number.isFinite(day.revenue)) continue;
+      count++;
+      revenue += day.revenue;
+      cost += row.spend;
+      if (day.complete) {
+        matureCount++;
+        matureRevenue += day.revenue;
+        matureCost += row.spend;
+      }
+    }
+    return {
+      revenue,
+      cost,
+      count,
+      matureRevenue,
+      matureCost,
+      matureCount,
+      percent: cost > 0 ? (100 * revenue) / cost : null,
+      maturePercent: matureCost > 0 ? (100 * matureRevenue) / matureCost : null,
+    };
+  });
+  return { spend, days };
+}

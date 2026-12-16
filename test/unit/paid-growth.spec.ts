@@ -905,6 +905,25 @@ describe('BI persistence and product registration', () => {
       ),
     ).toBe(true);
   });
+  test('discovery merges channel spelling variants without merging distinct platforms', async () => {
+    const query = jest.fn(async (q: Record<string, unknown>) => ({
+      rows: (q.dimensions as string[]).length
+        ? ['TikTok', 'tiktok', 'facebook'].map((media_source) => ({
+            app_id: 12,
+            app_name: 'Mellow(Android)',
+            media_source,
+            spend: 10,
+          }))
+        : [{ spend: 30 }],
+    }));
+    const result = await service(query).syncProducts();
+    const active = result.filter((r) => r.spend > 0);
+    expect(active).toHaveLength(2);
+    expect(
+      active.find((r) => r.channel.toLowerCase() === 'tiktok')?.spend,
+    ).toBe(20);
+    expect(new Set(active.map((r) => r.productId)).size).toBe(2);
+  });
   test('registration is idempotent and never copies another product standards', async () => {
     const query = jest.fn(async (q: Record<string, unknown>) => ({
       rows: (q.dimensions as string[]).length

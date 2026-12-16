@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { copyValue } from './PaidViews';
 import { Link } from 'react-router-dom';
 import {
   campaignHistoryDates,
@@ -13,13 +14,6 @@ import axios from 'axios';
 import { getBiCampaignHistory } from '@/api/paid-growth';
 import { Button } from '@/components/ui/button';
 import { useAuthorization } from '@/components/AuthorizationContext';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog';
 import {
   Table,
   TableHeader,
@@ -60,6 +54,8 @@ export function BiCampaignDetail({
   endDate,
   productId,
   onClose,
+  previous,
+  next,
 }: {
   row: BiRow;
   detailDays: BiDay[];
@@ -67,7 +63,17 @@ export function BiCampaignDetail({
   endDate: string;
   productId?: string;
   onClose: () => void;
+  previous?: () => void;
+  next?: () => void;
 }) {
+  const [copy, setCopy] = useState('');
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [onClose]);
   const { role } = useAuthorization();
   const designer = role === 'designer';
   const [history, setHistory] = useState<BiDay[]>([]);
@@ -224,151 +230,239 @@ export function BiCampaignDetail({
   });
   const ready = trend.filter((day) => day.ready).length;
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
+    <aside
+      role="dialog"
+      aria-label="广告系列详情"
+      className="fixed inset-y-0 right-0 z-50 w-[min(760px,100vw)] space-y-4 overflow-auto border-l bg-white p-5 shadow-2xl"
     >
-      <DialogContent className="max-h-[90vh] max-w-5xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="pr-6 break-all">
-            {row.campaignName || row.label}
-          </DialogTitle>
-          <DialogDescription>
-            归属与近 7 天历史数据 · 与投放明细口径一致，不生成分析结论
-          </DialogDescription>
-        </DialogHeader>
-        <div className="grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
-          <p>
-            产品：{row.appName}（{row.appId}）
-          </p>
-          <p>渠道：{row.media}</p>
-          <p className="break-all">Campaign ID：{row.campaignId || '未返回'}</p>
-          <p className="break-all">
-            Facebook Account ID：
-            {row.media.toLowerCase() !== 'facebook'
-              ? '不适用'
-              : accounts.length === 1
-                ? accounts[0]
-                : accounts.length > 1
-                  ? '存在多个账户映射，尚未唯一确认'
-                  : '尚未同步账户归属'}
-          </p>
-        </div>
-        {accounts.length === 1 && matching.some((e) => e.level === 'adset') && (
-          <div className="max-h-40 overflow-auto rounded-xl border p-3 text-sm">
-            <p className="mb-2 font-medium">广告组事件目标（当前 Meta 配置）</p>
-            {matching
-              .filter((e) => e.level === 'adset')
-              .map((e) => (
-                <p key={e.id} className="mb-2 break-all">
-                  {e.name} · {e.id} · {adsetEvent(e) || '事件名称未返回'}
-                  <span className="ml-2 text-xs text-slate-500">
-                    同步于 {new Date(e.fetchedAt).toLocaleString('zh-CN')}
-                  </span>
-                </p>
-              ))}
-          </div>
+      <div className="sticky -top-5 z-20 flex flex-wrap items-center gap-3 border-b bg-white py-3 text-sm text-blue-700">
+        <button
+          disabled={!previous}
+          className="disabled:text-slate-300"
+          onClick={previous}
+        >
+          ← 上一条
+        </button>
+        <button
+          disabled={!next}
+          className="disabled:text-slate-300"
+          onClick={next}
+        >
+          下一条 →
+        </button>
+        <button
+          onClick={() =>
+            void copyValue(row.campaignName || row.label).then(setCopy)
+          }
+        >
+          复制名称
+        </button>
+        {row.campaignId && (
+          <button onClick={() => void copyValue(row.campaignId!).then(setCopy)}>
+            复制 ID
+          </button>
         )}
+        <span role="status">{copy}</span>
+        <button autoFocus className="ml-auto" onClick={onClose}>
+          关闭 ×
+        </button>
+      </div>
+      <div>
+        <h2 className="break-all font-semibold">
+          {row.campaignName || row.label}
+        </h2>
         <p className="text-xs text-slate-500">
-          截至 {endDate} · 已读取 {ready}/7 天。
-          {!designer && 'D0 为抓取时已入库数据。'}
-          {loading && progress}
+          归属与近 7 天历史数据 · 与投放明细口径一致，不生成分析结论
         </p>
-        {error && (
-          <p role="alert" className="text-sm text-amber-800">
-            {error}
-          </p>
-        )}
-        {!loading && (
-          <div className="flex gap-2">
-            {(error || (history.length > 0 && ready < 7)) && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  retry((old) => ({ count: old.count + 1, force: false }))
-                }
-              >
-                重试系列历史
-              </Button>
-            )}
+      </div>
+      <div className="grid gap-3 rounded-xl bg-slate-50 p-4 text-sm sm:grid-cols-2">
+        <p>
+          产品：{row.appName}（{row.appId}）
+        </p>
+        <p>渠道：{row.media}</p>
+        <p className="break-all">Campaign ID：{row.campaignId || '未返回'}</p>
+        <p className="break-all">
+          Facebook Account ID：
+          {row.media.toLowerCase() !== 'facebook'
+            ? '不适用'
+            : accounts.length === 1
+              ? accounts[0]
+              : accounts.length > 1
+                ? '存在多个账户映射，尚未唯一确认'
+                : '尚未同步账户归属'}
+        </p>
+      </div>
+      {accounts.length === 1 && matching.some((e) => e.level === 'adset') && (
+        <div className="max-h-40 overflow-auto rounded-xl border p-3 text-sm">
+          <p className="mb-2 font-medium">广告组事件目标（当前 Meta 配置）</p>
+          {matching
+            .filter((e) => e.level === 'adset')
+            .map((e) => (
+              <p key={e.id} className="mb-2 break-all">
+                {e.name} · {e.id} · {adsetEvent(e) || '事件名称未返回'}
+                <span className="ml-2 text-xs text-slate-500">
+                  同步于 {new Date(e.fetchedAt).toLocaleString('zh-CN')}
+                </span>
+              </p>
+            ))}
+        </div>
+      )}
+      <p className="text-xs text-slate-500">
+        截至 {endDate} · 已读取 {ready}/7 天。
+        {!designer && 'D0 为抓取时已入库数据。'}
+        {loading && progress}
+      </p>
+      {error && (
+        <p role="alert" className="text-sm text-amber-800">
+          {error}
+        </p>
+      )}
+      {!loading && (
+        <div className="flex gap-2">
+          {(error || (history.length > 0 && ready < 7)) && (
             <Button
               size="sm"
               variant="outline"
               onClick={() =>
-                retry((old) => ({ count: old.count + 1, force: true }))
+                retry((old) => ({ count: old.count + 1, force: false }))
               }
             >
-              重新拉取近 7 天
+              重试系列历史
             </Button>
-          </div>
-        )}
-        <Table containerClassName="max-h-80 overflow-auto">
-          <TableHeader className="sticky top-0 bg-slate-50">
-            <TableRow>
-              {[
-                '日期',
-                '消耗 ($)',
-                '安装',
-                'CPI ($)',
-                'CTR (%)',
-                'CPM ($)',
-                'D0 ROAS (%)',
-                '状态',
-              ]
-                .filter((h) => !designer || h !== 'D0 ROAS (%)')
-                .map((h) => (
-                  <TableHead key={h}>{h}</TableHead>
-                ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {trend.map((d) => (
-              <TableRow key={d.date}>
-                <TableCell>{d.date}</TableCell>
-                {(['spend', 'installs', 'cpi', 'ctr', 'cpm', 'd0Roas'] as const)
-                  .filter((k) => !designer || k !== 'd0Roas')
-                  .map((k) => (
-                    <TableCell key={k} className="tabular-nums">
-                      {display(d.row?.[k])}
-                    </TableCell>
-                  ))}
-                <TableCell className="max-w-56 whitespace-normal text-xs text-slate-500">
-                  {d.error ||
-                    (d.pending
-                      ? loading
-                        ? '等待读取'
-                        : '历史未取得'
-                      : !d.row
-                        ? '当日未返回该系列记录'
-                        : designer
-                          ? d.row.spend === null
-                            ? '投放数据未返回'
-                            : '已返回'
-                          : d.row.missingDays
-                            ? '部分指标未返回'
-                            : '已返回')}
-                  {d.updatedAt && (
-                    <span className="block">
-                      {new Date(d.updatedAt).toLocaleString('zh-CN')}
-                    </span>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-        {productId && (
-          <Link
-            className="text-sm font-medium text-blue-600"
-            to={`/products/${productId}?campaignId=${encodeURIComponent(row.campaignId || '')}`}
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              retry((old) => ({ count: old.count + 1, force: true }))
+            }
           >
-            进入决策中心，深入分析 →
-          </Link>
+            重新拉取近 7 天
+          </Button>
+        </div>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {(designer ? (['spend'] as const) : (['spend', 'd0Roas'] as const)).map(
+          (field) => {
+            const values = trend.map((d) => d.row?.[field]);
+            const max = Math.max(0.01, ...values.map((v) => v ?? 0));
+            return (
+              <div
+                key={field}
+                className="rounded-xl border p-3 text-xs text-slate-500"
+              >
+                {field === 'spend' ? '近 7 天消耗 ($)' : '近 7 天 D0 ROAS (%)'}
+                <div className="mt-2 flex h-20 gap-1">
+                  {values.map((v, i) => (
+                    <div
+                      key={trend[i].date}
+                      className="flex flex-1 flex-col justify-end gap-1 text-center"
+                      title={trend[i].date + ' · ' + display(v)}
+                    >
+                      <div className="flex h-14 items-end justify-center">
+                        {v == null ? (
+                          '—'
+                        ) : (
+                          <div
+                            className={
+                              'w-4 rounded-t ' +
+                              (field === 'spend'
+                                ? 'bg-blue-500'
+                                : 'bg-teal-500')
+                            }
+                            style={{
+                              height: Math.max(2, (v / max) * 100) + '%',
+                            }}
+                          />
+                        )}
+                      </div>
+                      {trend[i].date.slice(5)}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          },
         )}
-      </DialogContent>
-    </Dialog>
+      </div>
+      <Table containerClassName="max-h-80 overflow-auto">
+        <TableHeader className="sticky top-0 bg-slate-50">
+          <TableRow>
+            {[
+              '日期',
+              '消耗 ($)',
+              '安装',
+              'CPI ($)',
+              'CTR (%)',
+              'CPM ($)',
+              'D0 ROAS (%)',
+              '状态',
+            ]
+              .filter((h) => !designer || h !== 'D0 ROAS (%)')
+              .map((h) => (
+                <TableHead key={h}>{h}</TableHead>
+              ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {trend.map((d) => (
+            <TableRow key={d.date}>
+              <TableCell>{d.date}</TableCell>
+              {(['spend', 'installs', 'cpi', 'ctr', 'cpm', 'd0Roas'] as const)
+                .filter((k) => !designer || k !== 'd0Roas')
+                .map((k) => (
+                  <TableCell key={k} className="tabular-nums">
+                    {display(d.row?.[k])}
+                  </TableCell>
+                ))}
+              <TableCell className="max-w-56 whitespace-normal text-xs text-slate-500">
+                {d.error ||
+                  (d.pending
+                    ? loading
+                      ? '等待读取'
+                      : '历史未取得'
+                    : !d.row
+                      ? '当日未返回该系列记录'
+                      : designer
+                        ? d.row.spend === null
+                          ? '投放数据未返回'
+                          : '已返回'
+                        : d.row.missingDays
+                          ? '部分指标未返回'
+                          : '已返回')}
+                {d.updatedAt && (
+                  <span className="block">
+                    {new Date(d.updatedAt).toLocaleString('zh-CN')}
+                  </span>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {!designer && (
+        <Link
+          className="mr-5 text-sm font-medium text-blue-700"
+          to={
+            '/adjustments?' +
+            new URLSearchParams({
+              appId: String(row.appId),
+              media: row.media,
+              campaign: row.campaignName || row.label,
+            })
+          }
+        >
+          查看广告调整 →
+        </Link>
+      )}
+      {productId && (
+        <Link
+          className="text-sm font-medium text-blue-600"
+          to={`/products/${productId}?campaignId=${encodeURIComponent(row.campaignId || '')}`}
+        >
+          进入决策中心，深入分析 →
+        </Link>
+      )}
+    </aside>
   );
 }

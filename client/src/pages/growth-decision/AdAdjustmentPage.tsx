@@ -1,3 +1,10 @@
+import { useLocation } from 'react-router-dom';
+import {
+  useTask,
+  useWorkspaceScope,
+  readStored,
+  saveStored,
+} from '@/components/WorkspaceTasks';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -38,7 +45,10 @@ const formatTime = (stamp: string | number) =>
 export default function AdAdjustmentPage() {
   const draftState = useAdjustmentDrafts();
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const { catalogs, standards, standardsNotice } = useBiStandards(true);
+  const location = useLocation();
+  const { catalogs, standards, standardsNotice } = useBiStandards(
+    location.pathname === '/adjustments',
+  );
   const standardFor = useMemo(() => indexStandards(standards), [standards]);
   const [setupError, setSetupError] = useState('');
   const [channelSpend, setChannelSpend] = useState<{
@@ -48,13 +58,33 @@ export default function AdAdjustmentPage() {
   const [channelSpendError, setChannelSpendError] = useState('');
   const channelSpendRequest = useRef<AbortController | null>(null);
   const [metadataRevision, setMetadataRevision] = useState(0);
-  const [appId, setAppId] = useState(''),
-    [media, setMedia] = useState('');
+  const resumeKey = 'adjust-active:' + useWorkspaceScope();
+  const [restore] = useState(() =>
+    readStored<{ appId: string; media: string; time: number } | null>(
+      'sessionStorage',
+      resumeKey,
+      null,
+    ),
+  );
+  const [appId, setAppId] = useState(restore?.appId ?? ''),
+    [media, setMedia] = useState(restore?.media ?? '');
   const [search, setSearch] = useState(''),
     [account, setAccount] = useState('');
   const [optimizer, setOptimizer] = useState(''),
     [country, setCountry] = useState('');
   const [status, setStatus] = useState('all');
+  useEffect(() => {
+    if (location.pathname !== '/adjustments') return;
+    const params = new URLSearchParams(location.search);
+    if (!params.has('campaign')) return;
+    setAppId(params.get('appId') || '');
+    setMedia(params.get('media') || '');
+    setSearch(params.get('campaign') || '');
+    setStatus('all');
+    setAccount('');
+    setCountry('');
+    setOptimizer('');
+  }, [location]);
   const {
     days,
     today,
@@ -72,6 +102,27 @@ export default function AdAdjustmentPage() {
     checkingAccounts,
     retryAccounts,
   } = useAdjustmentData(appId, media);
+  useEffect(() => {
+    if (!restore || Date.now() - restore.time > 1800000) return;
+    const timer = setTimeout(() => void refresh(), 0);
+    return () => clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    saveStored(
+      'sessionStorage',
+      resumeKey,
+      loading || checkingAccounts ? { appId, media, time: Date.now() } : null,
+    );
+  }, [loading, checkingAccounts, appId, media, resumeKey]);
+  const stopTask = useTask(
+    '/adjustments',
+    '广告调整',
+    loading || checkingAccounts,
+    progress,
+    error || accountError,
+    cancel,
+    () => void refresh(),
+  );
   useEffect(() => {
     let live = true;
     setSetupError('');
@@ -370,7 +421,7 @@ export default function AdAdjustmentPage() {
           </div>
         </div>
         {(loading || checkingAccounts) && (
-          <Button variant="ghost" onClick={cancel}>
+          <Button variant="ghost" onClick={stopTask}>
             停止等待
           </Button>
         )}

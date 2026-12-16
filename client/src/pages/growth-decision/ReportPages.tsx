@@ -1,3 +1,10 @@
+import {
+  useTask,
+  readStored,
+  saveStored,
+  useWorkspaceScope,
+} from '@/components/WorkspaceTasks';
+import { useLocation } from 'react-router-dom';
 import type { BuyerChannelOption } from '@shared/buyer-channel-options';
 import { getRoasReport } from '../../api/paid-growth';
 import type { BiProduct } from '@shared/paid-growth.interface';
@@ -17,7 +24,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { differenceInCalendarDays, format, subDays } from 'date-fns';
 import { shanghaiCalendarToday } from '@shared/paid-growth-dates';
-import type { RoasReport } from '@shared/roas-report';
+import { roasTotals, type RoasReport } from '@shared/roas-report';
 import type {
   CreativeAnalysisJob,
   CreativeAnalysisReport,
@@ -51,6 +58,9 @@ export function BehaviorDataPage() {
   return <ReportPage behavior />;
 }
 function ReportPage({ behavior }: { behavior: boolean }) {
+  const location = useLocation();
+  const visible =
+    location.pathname === (behavior ? '/analysis/behavior' : '/roas');
   const [windowEnd] = useState(() =>
     behavior ? shanghaiCalendarToday() : subDays(shanghaiCalendarToday(), 1),
   );
@@ -63,17 +73,45 @@ function ReportPage({ behavior }: { behavior: boolean }) {
         ),
       ),
   );
-  const [from, setFrom] = useState(windowStart),
-    [to, setTo] = useState(windowEnd);
-  const [platform, setPlatform] = useState<'all' | 'android' | 'ios'>('all');
-  const [buyer, setBuyer] = useState(''),
-    [channel, setChannel] = useState('');
+  const resumeKey = 'report-active:' + behavior + ':' + useWorkspaceScope();
+  const [resume] = useState(() =>
+    readStored<{
+      start: string;
+      end: string;
+      platform: 'all' | 'android' | 'ios';
+      buyer: string;
+      channel: string;
+      job?: string;
+    } | null>('sessionStorage', resumeKey, null),
+  );
+  const restore =
+    resume &&
+    resume.start >=
+      (behavior ? format(windowStart, 'yyyy-MM-dd') : '2026-11-01') &&
+    resume.end <= format(windowEnd, 'yyyy-MM-dd')
+      ? resume
+      : null;
+  const [from, setFrom] = useState(() =>
+      restore ? new Date(restore.start + 'T00:00:00') : windowStart,
+    ),
+    [to, setTo] = useState(() =>
+      restore ? new Date(restore.end + 'T00:00:00') : windowEnd,
+    );
+  const [platform, setPlatform] = useState<'all' | 'android' | 'ios'>(
+    restore?.platform ?? 'all',
+  );
+  const [buyer, setBuyer] = useState(restore?.buyer ?? ''),
+    [channel, setChannel] = useState(restore?.channel ?? '');
   const [roas, setRoas] = useState<RoasReport>(),
     [report, setReport] = useState<CreativeAnalysisReport>();
   const [channelCatalog, setChannelCatalog] = useState<BiProduct[]>([]);
   const [channelRelations, setChannelRelations] = useState<
     BuyerChannelOption[]
   >([]);
+  const [busy, setBusy] = useState(false),
+    [progress, setProgress] = useState(''),
+    [error, setError] = useState('');
+  const [catalogReady, setCatalogReady] = useState(false);
   const [channelError, setChannelError] = useState('');
   const { catalogs } = useStandardsCatalog();
   const metadataPending = useRef(false);
@@ -87,6 +125,9 @@ function ReportPage({ behavior }: { behavior: boolean }) {
         catalogs.options.read().then(setChannelCatalog),
         catalogs.relations.read().then(setChannelRelations),
       ]);
+      setCatalogReady(
+        catalog.status === 'fulfilled' && relations.status === 'fulfilled',
+      );
       setChannelError(
         catalog.status === 'rejected' || relations.status === 'rejected'
           ? '渠道目录或优化师对应关系暂时读取失败，保留已有选项。'
@@ -99,7 +140,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     }
   }, [behavior, catalogs]);
   useEffect(() => {
-    if (behavior) return;
+    if (behavior || !visible) return;
     void loadChannelCatalog();
     const onFocus = () => {
       if (Date.now() - metadataChecked.current >= 60000)
@@ -113,7 +154,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
-  }, [behavior, loadChannelCatalog]);
+  }, [behavior, loadChannelCatalog, visible]);
   const availableRoasChannels = useMemo(
     () =>
       roasReportChannels(
@@ -126,18 +167,22 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     [channelCatalog, roas, platform, buyer, channelRelations],
   );
   useEffect(() => {
-    if (!behavior && channel && !availableRoasChannels.includes(channel))
+    if (
+      !behavior &&
+      channel &&
+      catalogReady &&
+      !busy &&
+      !availableRoasChannels.includes(channel)
+    )
       setChannel('');
-  }, [behavior, channel, availableRoasChannels]);
+  }, [behavior, channel, availableRoasChannels, catalogReady, busy]);
   const [loadedRoasScope, setLoadedRoasScope] = useState<{
     start: string;
     end: string;
     platform: typeof platform;
   }>();
   const [hourReport, setHourReport] = useState<CreativeAnalysisReport>();
-  const [busy, setBusy] = useState(false),
-    [progress, setProgress] = useState(''),
-    [error, setError] = useState('');
+
   const abort = useRef<AbortController | null>(null),
     jobId = useRef('');
   useEffect(
@@ -153,6 +198,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     hourDate?: string,
     behaviorEvent?: string,
     hourPlatform?: 'android' | 'ios',
+    existingJob?: string,
   ) => {
     if (hourDate) setHourReport(undefined);
     const controller = new AbortController();
@@ -169,18 +215,36 @@ function ReportPage({ behavior }: { behavior: boolean }) {
       hourly: !!hourDate,
       ...(hourDate ? { behaviorEvent } : {}),
     };
+    if (!hourDate)
+      saveStored('sessionStorage', resumeKey, {
+        ...q,
+        buyer,
+        channel,
+        job: existingJob,
+      });
     try {
       if (!behavior) {
-        const result = await getRoasReport(q, controller.signal, setProgress);
+        const result = await getRoasReport(
+          q,
+          controller.signal,
+          setProgress,
+          resumeKey,
+        );
         if (controller.signal.aborted) return;
         setRoas(result);
         setLoadedRoasScope(q);
       } else {
-        let job: CreativeAnalysisJob = await startCreativeAnalysis(
-          q,
-          controller.signal,
-        );
+        let job: CreativeAnalysisJob = existingJob
+          ? await getCreativeAnalysis(existingJob, controller.signal)
+          : await startCreativeAnalysis(q, controller.signal);
         jobId.current = job.id;
+        if (!hourDate)
+          saveStored('sessionStorage', resumeKey, {
+            ...q,
+            buyer,
+            channel,
+            job: job.id,
+          });
         while (job.state === 'running') {
           setProgress(job.progress);
           await new Promise<void>((resolve, reject) => {
@@ -209,15 +273,42 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     } catch (e) {
       if (!controller.signal.aborted) setError(errorText(e));
     } finally {
+      if (!hourDate) saveStored('sessionStorage', resumeKey, null);
       setBusy(false);
       jobId.current = '';
     }
   };
+  useEffect(() => {
+    if (!restore) return;
+    const timer = setTimeout(
+      () => void query(false, undefined, undefined, undefined, restore.job),
+      0,
+    );
+    return () => clearTimeout(timer);
+  }, []);
   const cancel = () => {
     abort.current?.abort();
     if (jobId.current)
       void cancelCreativeAnalysis(jobId.current).catch(() => {});
   };
+  const stopTask = useTask(
+    behavior ? '/analysis/behavior' : '/roas',
+    behavior ? '行为分析' : 'ROAS 报表',
+    busy,
+    [
+      platform,
+      format(from, 'yyyy-MM-dd') + ' ～ ' + format(to, 'yyyy-MM-dd'),
+      progress,
+    ].join(' · '),
+    error ||
+      (!behavior &&
+      (roas?.coverage?.some((s) => !s.complete) ||
+        roas?.issues.some((i) => i.includes('更新未完成')))
+        ? '部分数据缺失'
+        : ''),
+    cancel,
+    () => void query(!behavior && !!roas?.coverage?.some((s) => !s.complete)),
+  );
   const scope = {
     buyer,
     channel,
@@ -241,9 +332,23 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     (differenceInCalendarDays(to, from) + 1) * (platform === 'all' ? 2 : 1);
   const completeSlices = coverage.filter((slice) => slice.complete).length;
   const complete = covered && completeSlices === expectedSlices;
-  const rows = covered
-    ? (roas?.rows || []).filter((r) => matchesRoasReport(r, scope))
-    : [];
+  const rows = useMemo(
+    () =>
+      covered
+        ? (roas?.rows || []).filter((r) =>
+            matchesRoasReport(r, {
+              buyer,
+              channel,
+              platform,
+              start: scope.start,
+              end: scope.end,
+            }),
+          )
+        : [],
+    [covered, roas, buyer, channel, platform, scope.start, scope.end],
+  );
+  const totals = useMemo(() => roasTotals(rows), [rows]);
+  const d7 = totals.days[7];
   const behaviorRows = covered
     ? (report?.rows || []).filter((r) =>
         matchesReferenceReport({ ...r, buyer: r.buyer || '' }, scope),
@@ -311,7 +416,19 @@ function ReportPage({ behavior }: { behavior: boolean }) {
             '渠道',
             '安装日期',
             '消耗',
+            'D7 成熟收入',
+            'D7 成熟 ROAS%',
             ...Array.from({ length: 15 }, (_, i) => `D${i} ROAS%`),
+          ],
+          [
+            complete ? '当前筛选合计' : '已返回小计',
+            rows.length + ' 条',
+            '',
+            '',
+            totals.spend,
+            d7.matureCount ? d7.matureRevenue : '',
+            d7.maturePercent ?? '',
+            ...totals.days.map((d) => d.percent ?? ''),
           ],
           ...rows.map((r) => [
             r.appId === 3 ? 'Mellow iOS' : 'Mellow Android',
@@ -319,6 +436,10 @@ function ReportPage({ behavior }: { behavior: boolean }) {
             roasChannelLabel(r.channel),
             r.date,
             r.spend,
+            r.days[7]?.complete ? r.days[7].revenue : '',
+            r.days[7]?.complete && r.spend > 0
+              ? (100 * r.days[7].revenue) / r.spend
+              : '',
             ...r.days.map((d) =>
               d && r.spend > 0 ? (100 * d.revenue) / r.spend : '',
             ),
@@ -384,7 +505,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
           重新抓取
         </button>
         {busy && (
-          <button className={input} onClick={cancel}>
+          <button className={input} onClick={stopTask}>
             停止等待
           </button>
         )}
@@ -413,20 +534,29 @@ function ReportPage({ behavior }: { behavior: boolean }) {
         </p>
       )}
       {!!issues?.length && (
-        <div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
+        <details className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">
+          <summary className="cursor-pointer">
+            {issues.length} 项数据提示 · 查看详情
+          </summary>
           {issues.map((issue, i) => (
             <p key={i}>{issue}</p>
           ))}
-        </div>
+        </details>
       )}
       {!behavior && roas && (
-        <div className="grid gap-4 sm:grid-cols-4">
+        <div className="grid gap-4 sm:grid-cols-3 xl:grid-cols-5">
           {[
             [
               '当前筛选消耗',
               complete
                 ? '$' + rows.reduce((n, r) => n + r.spend, 0).toFixed(2)
                 : '—',
+            ],
+            [
+              'D7 成熟 ROAS',
+              !complete || d7.maturePercent === null
+                ? '—'
+                : d7.maturePercent.toFixed(2) + '%',
             ],
             ...[0, 7, 14].map((day) => [
               `D${day} 加权 ROAS`,
@@ -484,56 +614,127 @@ function ReportPage({ behavior }: { behavior: boolean }) {
             onDrill={(date, event, app) => void query(false, date, event, app)}
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1800px] text-right text-sm">
-              <thead className="bg-slate-50">
-                <tr>
-                  {[
-                    '产品 / 人员 / 渠道',
-                    '安装日期',
-                    '全量消耗',
-                    ...Array.from({ length: 15 }, (_, i) => `D${i}`),
-                  ].map((h) => (
-                    <th className="min-w-24 px-3 py-3" key={h}>
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={i} className="border-t">
-                    <td className="whitespace-nowrap px-3 py-3 text-left">
-                      Mellow {r.appId === 3 ? 'iOS' : 'Android'} / {r.buyer} /{' '}
-                      {roasChannelLabel(r.channel)}
-                    </td>
-                    <td className="whitespace-nowrap px-3">{r.date}</td>
-                    <td className="px-3">${r.spend.toFixed(2)}</td>
-                    {r.days.map((d, j) => (
-                      <td
-                        key={j}
-                        className={`px-3 py-3 ${d?.declining ? 'text-amber-700' : d && r.spend > 0 && d.revenue / r.spend >= 1 ? 'bg-emerald-50 text-emerald-700' : ''}`}
-                        title={
-                          d
-                            ? `累计收入 $${d.revenue.toFixed(4)}；${d.complete ? '观察完成' : '观察未完成'}`
-                            : '暂无数据'
-                        }
-                      >
-                        {d && r.spend > 0
-                          ? `${((100 * d.revenue) / r.spend).toFixed(2)}%${d.complete ? '' : '*'}${d.declining ? ' ↓' : ''}`
-                          : '—'}
-                      </td>
+          <>
+            {covered && (
+              <div className="border-b bg-blue-50/50 p-4 text-sm">
+                <div className="flex flex-wrap gap-x-7 gap-y-2">
+                  <strong>
+                    {complete ? '当前筛选合计' : '已返回小计'} · {rows.length}{' '}
+                    条
+                  </strong>
+                  <span>
+                    消耗{' '}
+                    <b>{rows.length ? '$' + totals.spend.toFixed(2) : '—'}</b>
+                  </span>
+                  <span>D7 成熟 {d7.matureCount} 条</span>
+                  <span>
+                    成熟消耗{' '}
+                    {d7.matureCount ? '$' + d7.matureCost.toFixed(2) : '—'}
+                  </span>
+                  <span>
+                    成熟收入{' '}
+                    {d7.matureCount ? '$' + d7.matureRevenue.toFixed(2) : '—'}
+                  </span>
+                  <strong className="text-blue-700">
+                    D7 成熟 ROAS{' '}
+                    {d7.maturePercent === null
+                      ? '—'
+                      : d7.maturePercent.toFixed(2) + '%'}
+                  </strong>
+                </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  各日合计按有收入数据的记录加权。* 表示观察未完成，D7
+                  成熟仅统计已完成观察的记录。缺失不补零。
+                </p>
+              </div>
+            )}
+            <div className="max-h-[68vh] overflow-auto">
+              <table className="w-full min-w-[1800px] text-right text-sm">
+                <thead className="sticky top-0 z-10 bg-slate-50">
+                  <tr>
+                    {[
+                      '产品 / 人员 / 渠道',
+                      '安装日期',
+                      '全量消耗',
+                      'D7 成熟',
+                      ...Array.from({ length: 15 }, (_, i) => `D${i}`),
+                    ].map((h) => (
+                      <th className="min-w-24 px-3 py-3" key={h}>
+                        {h}
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-            {complete && !rows.length && (
-              <p className="py-12 text-center text-sm text-slate-500">
-                当前条件没有正消耗记录
-              </p>
-            )}
-          </div>
+                  {rows.length > 0 && (
+                    <tr className="border-t bg-blue-50 text-blue-900">
+                      <th className="p-3 text-left">
+                        {complete ? '筛选合计' : '已返回小计'}
+                      </th>
+                      <th className="px-3">{rows.length} 条</th>
+                      <th className="px-3">${totals.spend.toFixed(2)}</th>
+                      <th className="px-3">
+                        {d7.maturePercent === null
+                          ? '—'
+                          : d7.maturePercent.toFixed(2) + '%'}
+                      </th>
+                      {totals.days.map((d, i) => (
+                        <th
+                          key={i}
+                          className="px-3"
+                          title={d.count + ' 条有数据'}
+                        >
+                          {d.percent === null
+                            ? '—'
+                            : d.percent.toFixed(2) +
+                              '%' +
+                              (d.count !== d.matureCount ? '*' : '')}
+                        </th>
+                      ))}
+                    </tr>
+                  )}
+                </thead>
+                <tbody>
+                  {rows.map((r, i) => (
+                    <tr key={i} className="border-t">
+                      <td className="whitespace-nowrap px-3 py-3 text-left">
+                        Mellow {r.appId === 3 ? 'iOS' : 'Android'} / {r.buyer} /{' '}
+                        {roasChannelLabel(r.channel)}
+                      </td>
+                      <td className="whitespace-nowrap px-3">{r.date}</td>
+                      <td className="px-3">${r.spend.toFixed(2)}</td>
+                      <td className="bg-blue-50/40 px-3 font-medium text-blue-800">
+                        {r.days[7]?.complete && r.spend > 0
+                          ? ((100 * r.days[7].revenue) / r.spend).toFixed(2) +
+                            '%'
+                          : r.days[7]
+                            ? '未成熟'
+                            : '—'}
+                      </td>
+                      {r.days.map((d, j) => (
+                        <td
+                          key={j}
+                          className={`px-3 py-3 ${d?.declining ? 'text-amber-700' : d && r.spend > 0 && d.revenue / r.spend >= 1 ? 'bg-emerald-50 text-emerald-700' : ''}`}
+                          title={
+                            d
+                              ? `累计收入 $${d.revenue.toFixed(4)}；${d.complete ? '观察完成' : '观察未完成'}`
+                              : '暂无数据'
+                          }
+                        >
+                          {d && r.spend > 0
+                            ? `${((100 * d.revenue) / r.spend).toFixed(2)}%${d.complete ? '' : '*'}${d.declining ? ' ↓' : ''}`
+                            : '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {complete && !rows.length && (
+                <p className="py-12 text-center text-sm text-slate-500">
+                  当前条件没有正消耗记录
+                </p>
+              )}
+            </div>
+          </>
         )}
       </section>
     </div>

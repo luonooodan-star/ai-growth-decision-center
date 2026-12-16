@@ -18,6 +18,9 @@ export class PaidGrowthController {
     private readonly db: LocalDatabaseService,
     private readonly adjustment: AdAdjustmentService,
   ) {}
+  @Get('storage-status') storageStatus() {
+    return this.db.checkReportStorage();
+  }
   @Get('standards') standards(): MetricStandardProduct[] {
     return this.db.listMetricStandards();
   }

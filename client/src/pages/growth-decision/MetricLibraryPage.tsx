@@ -274,7 +274,18 @@ const MetricLibraryPage = () => {
             <SelectContent>
               {products.map((item: MetricLibraryProduct) => (
                 <SelectItem key={item.id} value={item.id}>
-                  {item.name}
+                  {item.name} · {item.channel.toUpperCase()}
+                  {products.some(
+                    (other) =>
+                      other.id !== item.id &&
+                      other.name === item.name &&
+                      other.channel === item.channel,
+                  )
+                    ? ' · ' +
+                      (item.dorisAppId ?? '') +
+                      ' / ' +
+                      item.id.slice(-6)
+                    : ''}
                   {draftsByProduct[item.id] ? ' · 有草稿' : ''}
                 </SelectItem>
               ))}

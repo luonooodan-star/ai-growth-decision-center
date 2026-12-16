@@ -22,6 +22,41 @@ describe('slow interactive reports', () => {
     jest.useRealTimers();
   });
 
+  it('resumes a bound poll after reload and drops expired tickets without replaying force', async () => {
+    const id = 'aaaaaaaa-1111-4222-aaaa-123456789abc';
+    const storage = {
+      getItem: jest.fn(() =>
+        JSON.stringify({ id, time: Date.now(), refresh: '1' }),
+      ),
+      removeItem: jest.fn(),
+      setItem: jest.fn(),
+    };
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      value: storage,
+      configurable: true,
+    });
+    try {
+      const seen: unknown[] = [];
+      jest.spyOn(axios, 'request').mockImplementation(async (config) => {
+        const ticket = config.headers?.['X-Report-Wait'];
+        seen.push([ticket, config.params.refresh]);
+        if (ticket === id)
+          throw Object.assign(new axios.AxiosError('expired'), {
+            response: { status: 404 },
+          });
+        return { data: { date: query.date } };
+      });
+      await getBiDay(query, undefined, undefined, 'scope');
+      expect(seen).toEqual([
+        [id, '1'],
+        ['prepare', undefined],
+      ]);
+      expect(storage.removeItem).toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(globalThis, 'sessionStorage');
+    }
+  });
+
   it('completes after 200 seconds despite a dropped poll without restarting a refresh', async () => {
     const waits = new ReportWaitService();
     const result = { ...query, daily: { rows: [] } };

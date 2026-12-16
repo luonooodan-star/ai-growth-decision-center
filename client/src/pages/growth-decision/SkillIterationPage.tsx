@@ -66,7 +66,9 @@ export default function SkillIterationPage() {
             <CardHeader>
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <CardTitle>{product.name}</CardTitle>
+                  <CardTitle>
+                    {product.name} · {product.channel.toUpperCase()}
+                  </CardTitle>
                   <p className="mt-1 break-all text-xs text-slate-500">
                     当前 Skill：{product.skillVersion}
                   </p>

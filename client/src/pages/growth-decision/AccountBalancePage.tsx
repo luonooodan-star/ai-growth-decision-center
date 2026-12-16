@@ -1,3 +1,4 @@
+import { useTask } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -118,6 +119,15 @@ function FacebookBalances() {
       pending.current = null;
     };
   }, []);
+  useTask(
+    '/balances?channel=fb',
+    'FB 余额',
+    busy,
+    '读取账户余额',
+    error,
+    () => pending.current?.abort(),
+    () => void load(),
+  );
   const query = keyword.trim().toLowerCase();
   const products = [
     ...new Set(
@@ -269,6 +279,10 @@ function FacebookBalances() {
 export default function AccountBalancePage() {
   const [params, setParams] = useSearchParams();
   const fb = params.get('channel') === 'fb';
+  const [visited, setVisited] = useState([fb]);
+  useEffect(() => {
+    setVisited((old) => (old.includes(fb) ? old : [...old, fb]));
+  }, [fb]);
   return (
     <>
       <nav
@@ -286,7 +300,16 @@ export default function AccountBalancePage() {
           </Button>
         ))}
       </nav>
-      {fb ? <FacebookBalances /> : <TikTokBalancePage />}
+      {(fb || visited.includes(true)) && (
+        <div hidden={!fb}>
+          <FacebookBalances />
+        </div>
+      )}
+      {(!fb || visited.includes(false)) && (
+        <div hidden={fb}>
+          <TikTokBalancePage />
+        </div>
+      )}
     </>
   );
 }

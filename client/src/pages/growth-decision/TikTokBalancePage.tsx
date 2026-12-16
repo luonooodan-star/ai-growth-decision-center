@@ -1,3 +1,4 @@
+import { useTask } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -91,6 +92,18 @@ export default function TikTokBalancePage() {
       pending.current = null;
     };
   }, [refresh]);
+  useTask(
+    '/balances',
+    'TT 余额',
+    busy,
+    '读取账户余额',
+    error ||
+      (report?.configured && report.rows.some((r) => r.webBudgetError)
+        ? '部分账户未取得网页预算'
+        : ''),
+    () => pending.current?.abort(),
+    () => void refresh(),
+  );
   const query = keyword.trim().toLowerCase();
   const matches = report?.configured
     ? report.rows

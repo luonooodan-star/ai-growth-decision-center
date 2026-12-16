@@ -402,7 +402,10 @@ export class TikTokBalanceController {
   @Get('balances/alert') async alert() {
     if (!centerIdentity.getStore()) throw new UnauthorizedException();
     try {
-      const report = await (this.pending ?? this.update(false, true));
+      // Poll the last saved status without joining a potentially long Chrome refresh.
+      if (this.pending) return { alert: null, pending: true };
+      const report = await this.update(false, true);
+      if (!report.configured) return { alert: null, configured: false };
       const failed = report.rows?.filter((row) => row.webBudgetError) ?? [];
       if (!failed.length && !report.error) return { alert: null };
       const detail =

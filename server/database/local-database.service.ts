@@ -307,6 +307,10 @@ export class LocalDatabaseService implements OnModuleDestroy {
   }
 
   // Filters are required to run the report even if metric definitions are unavailable.
+  checkReportStorage() {
+    this.database.prepare('SELECT 1 FROM growth_bi_cache LIMIT 1').get();
+    return { ok: true };
+  }
   listBiProducts() {
     const products = new Map<string, Omit<MetricStandardProduct, 'metrics'>>();
     const databases = new Set([this.systemDatabase, this.database]);

@@ -1,7 +1,8 @@
 import { roasChannelLabel } from '@shared/roas-report-filters';
 import { useState } from 'react';
-import { format, subDays } from 'date-fns';
+import { format, subDays, differenceInCalendarDays } from 'date-fns';
 import type { DateRange } from 'react-day-picker';
+import { zhCN } from 'date-fns/locale/zh-CN';
 import { Calendar } from '@/components/ui/calendar';
 import {
   REPORT_BUYERS,
@@ -34,13 +35,21 @@ export default function ReferenceReportFilters({
 }) {
   const [open, setOpen] = useState(false),
     [draft, setDraft] = useState<DateRange>();
-  const preset = (days?: number) =>
+  const earliest = channels ? new Date(2026, 10, 1) : min;
+  const [month, setMonth] = useState(value.from);
+  const tooLong =
+    !!draft?.from &&
+    !!draft.to &&
+    differenceInCalendarDays(draft.to, draft.from) > 30;
+  const preset = (days?: number) => {
+    setMonth(min);
     setDraft({
       from: days
         ? new Date(Math.max(min.getTime(), subDays(max, days - 1).getTime()))
         : min,
       to: max,
     });
+  };
   return (
     <>
       <section className="grid items-end gap-4 rounded-2xl border border-slate-200 bg-white p-[22px] sm:grid-cols-3 xl:grid-cols-[1.15fr_1fr_1fr_2fr_auto]">
@@ -106,6 +115,7 @@ export default function ReferenceReportFilters({
             aria-haspopup="dialog"
             className={field}
             onClick={() => {
+              setMonth(value.from);
               setDraft({ from: value.from, to: value.to });
               setOpen(true);
             }}
@@ -158,11 +168,11 @@ export default function ReferenceReportFilters({
               </button>
             </div>
             <p className="mt-3 text-sm text-slate-500">
-              先选开始日期，再选结束日期。
+              先选开始日期，再选结束日期。双击同一天可查询单日。
             </p>
             <div className="my-4 flex flex-wrap gap-2">
               <button className={btn} onClick={() => preset()}>
-                全部日期
+                最近 31 个数据日
               </button>
               <button className={btn} onClick={() => preset(7)}>
                 最近 7 个数据日
@@ -173,12 +183,30 @@ export default function ReferenceReportFilters({
             </div>
             <Calendar
               mode="range"
-              numberOfMonths={2}
+              locale={zhCN}
+              showOutsideDays={false}
+              fixedWeeks
+              startMonth={earliest}
+              endMonth={max}
+              className="mx-auto [--cell-size:2.15rem]"
+              classNames={{
+                week: 'grid grid-cols-7 mt-1',
+                weekdays: 'grid grid-cols-7',
+                day: 'relative h-[var(--cell-size)] w-[var(--cell-size)] text-center p-0',
+              }}
+              numberOfMonths={
+                earliest.getMonth() === max.getMonth() &&
+                earliest.getFullYear() === max.getFullYear()
+                  ? 1
+                  : 2
+              }
               weekStartsOn={1}
-              defaultMonth={value.from}
+              month={month}
+              onMonthChange={setMonth}
               selected={draft}
-              disabled={{ before: min, after: max }}
-              onDayClick={(day) => {
+              disabled={{ before: earliest, after: max }}
+              onDayClick={(day, modifiers) => {
+                if (modifiers.disabled || day < earliest || day > max) return;
                 if (!draft?.from || draft.to) setDraft({ from: day });
                 else
                   setDraft({
@@ -187,6 +215,11 @@ export default function ReferenceReportFilters({
                   });
               }}
             />
+            {tooLong && (
+              <p role="alert" className="text-sm text-red-700">
+                单次最多查询 31 天，请重新选择。
+              </p>
+            )}
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
               <span className="text-xs text-slate-500">
                 {draft?.from
@@ -199,7 +232,7 @@ export default function ReferenceReportFilters({
                 </button>
                 <button
                   className="h-[42px] rounded-lg bg-blue-600 px-4 text-sm text-white disabled:opacity-50"
-                  disabled={!draft?.from || !draft.to}
+                  disabled={!draft?.from || !draft.to || tooLong}
                   onClick={() => {
                     if (draft?.from && draft.to) {
                       change({ ...value, from: draft.from, to: draft.to });

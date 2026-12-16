@@ -42,8 +42,58 @@ function waitForRetry(ms: number, signal?: AbortSignal) {
 async function readReport<T extends object>(
   request: AxiosRequestConfig & { signal?: AbortSignal },
   onProgress?: (message: string) => void,
+  resumeKey?: string,
 ): Promise<T> {
+  // Only restore the exact report within the same authenticated tab. Keep
+  // tickets out of localStorage and never persist results, headers or credentials.
   let ticket = 'prepare';
+  const original = { params: request.params, data: request.data };
+  let restored = false;
+  const fingerprint = JSON.stringify(
+    [request.url, request.params, request.data],
+    (k, v) => (k === 'refresh' || k === 'retryParts' ? undefined : v),
+  );
+  const key = resumeKey ? 'ticket:' + resumeKey + ':' + fingerprint : '';
+  if (key)
+    try {
+      const old = JSON.parse(sessionStorage.getItem(key) || 'null');
+      if (
+        old &&
+        Date.now() - old.time < 85000 &&
+        /^[a-f0-9-]{36}$/.test(old.id)
+      ) {
+        ticket = old.id;
+        restored = true;
+        if (request.params)
+          request.params = {
+            ...request.params,
+            refresh: old.refresh,
+            retryParts: old.retryParts,
+          };
+        if (request.data)
+          request.data = { ...request.data, refresh: old.refresh };
+      }
+    } catch {
+      /* storage may be disabled */
+    }
+  const remember = (id?: string) => {
+    if (!key) return;
+    try {
+      if (id)
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            id,
+            time: Date.now(),
+            refresh: request.params?.refresh ?? request.data?.refresh,
+            retryParts: request.params?.retryParts,
+          }),
+        );
+      else sessionStorage.removeItem(key);
+    } catch {
+      /* optional */
+    }
+  };
   const delays = [1000, 2500, 5000];
   let retryUntil = Date.now() + 75000;
   let retries = 0;
@@ -60,12 +110,17 @@ async function readReport<T extends object>(
           ),
         ),
       });
-      if (!('pendingReportId' in data)) return data;
+      if (!('pendingReportId' in data)) {
+        remember();
+        return data;
+      }
       ticket = data.pendingReportId;
+      remember(ticket);
       retries = 0;
       retryUntil = Date.now() + 75000;
       onProgress?.(data.progress);
     } catch (error) {
+      if (request.signal?.aborted || axios.isCancel(error)) remember();
       if (
         request.signal?.aborted ||
         axios.isCancel(error) ||
@@ -73,8 +128,19 @@ async function readReport<T extends object>(
       )
         throw error;
       const status = error.response?.status;
+      if (restored && status === 404) {
+        // The server evicted this ticket. Resume using the caller's original cache policy.
+        remember();
+        restored = false;
+        ticket = 'prepare';
+        Object.assign(request, original);
+        continue;
+      }
       const transient = !status || [408, 502, 503, 504].includes(status);
-      if (!transient) throw error;
+      if (!transient) {
+        remember();
+        throw error;
+      }
       const delay = delays[retries];
       const reason = status
         ? `HTTP ${status}`
@@ -98,6 +164,7 @@ export const getBiDay = (
   query: BiQuery,
   signal?: AbortSignal,
   onProgress?: (message: string) => void,
+  resumeKey?: string,
 ) =>
   readReport<BiDay>(
     {
@@ -107,6 +174,7 @@ export const getBiDay = (
       signal,
     },
     onProgress,
+    resumeKey,
   );
 
 export const getBiCampaignHistory = (
@@ -147,6 +215,7 @@ export const getRoasReport = (
   query: CreativeAnalysisQuery,
   signal: AbortSignal,
   onProgress: (message: string) => void,
+  resumeKey?: string,
 ) =>
   readReport<RoasReport>(
     {
@@ -156,6 +225,7 @@ export const getRoasReport = (
       signal,
     },
     onProgress,
+    resumeKey,
   );
 export const getBiProducts = async (): Promise<BiProduct[]> =>
   (

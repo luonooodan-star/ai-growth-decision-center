@@ -1,3 +1,17 @@
+import {
+  SavedViews,
+  dates,
+  initialFilter,
+  dayKey,
+  useGrid,
+  copyValue,
+} from './PaidViews';
+import {
+  useTask,
+  useWorkspaceScope,
+  readStored,
+  saveStored,
+} from '@/components/WorkspaceTasks';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
@@ -223,9 +237,31 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     activeRef.current = active;
     if (!active) setOverlay(undefined);
   }, [active]);
-  const { role } = useAuthorization();
+  const { role, username } = useAuthorization();
   const designer = role === 'designer';
-  const columns = designer ? designerColumns : allColumns;
+  const available = designer ? designerColumns : allColumns;
+  const pref = 'paid:v1:' + username + ':' + role;
+  const resumeKey = 'paid-active:' + useWorkspaceScope();
+  const [recovery] = useState(() =>
+    readStored<ReturnType<typeof initialFilter>>(
+      'sessionStorage',
+      resumeKey,
+      undefined,
+    ),
+  );
+  const [initial] = useState(() => recovery ?? initialFilter(pref));
+  const { columns, styles, resize, controls, compact } = useGrid(
+    pref + ':columns',
+    available,
+  );
+  const [ascending, setAscending] = useState(initial?.asc ?? false);
+  const [copied, setCopied] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = setTimeout(() => setCopied(''), 1700);
+    return () => clearTimeout(id);
+  }, [copied]);
   const [mellowSharing, setMellowSharing] = useState(false);
   const [mellowScope, setMellowScope] = useState<{
     start: string;
@@ -254,15 +290,23 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const { catalogs, standards, standardsNotice, refreshStandards } =
     useBiStandards(active && !designer);
   const [badOnly, setBadOnly] = useState(false);
-  const [badFirst, setBadFirst] = useState(true);
-  const [appId, setAppId] = useState(params.get('appId') || '');
-  const [media, setMedia] = useState(params.get('media') || '');
-  const [start, setStart] = useState(shanghaiCalendarToday);
-  const [end, setEnd] = useState(shanghaiCalendarToday);
-  const [quickPreset, setQuickPreset] = useState<PaidGrowthPreset | null>(
-    'today',
+  const [badFirst, setBadFirst] = useState(initial?.badFirst ?? true);
+  const [appId, setAppId] = useState(
+    recovery?.appId ?? params.get('appId') ?? initial?.appId ?? '',
   );
-  const [levels, setLevels] = useState<BiLevel[]>(['products']);
+  const [media, setMedia] = useState(
+    recovery?.media ??
+      params.get('media') ??
+      (params.has('appId') ? '' : (initial?.media ?? '')),
+  );
+  const [start, setStart] = useState(() => dates(initial).from);
+  const [end, setEnd] = useState(() => dates(initial).to);
+  const [quickPreset, setQuickPreset] = useState<PaidGrowthPreset | null>(
+    initial ? initial.preset : 'today',
+  );
+  const [levels, setLevels] = useState<BiLevel[]>(
+    initial?.levels ?? ['products'],
+  );
   const [days, setDays] = useState<ReportDay[]>([]);
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -274,7 +318,20 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const [metaEntities, setMetaEntities] = useState<MetaAdEntity[]>([]);
   const [metaFilter, setMetaFilter] = useState<MetaFilter>(null);
   const [selectedCampaign, setSelectedCampaign] = useState<BiRow | null>(null);
-  const [sort, setSort] = useState<keyof BiRow>('spend');
+  const [sort, setSort] = useState<keyof BiRow>(
+    available.find((c) => c.key === initial?.sort)?.key ?? 'spend',
+  );
+  const currentView = {
+    appId,
+    media,
+    levels,
+    preset: quickPreset,
+    start: dayKey(start),
+    end: dayKey(end),
+    sort,
+    asc: ascending,
+    badFirst,
+  };
   const [loadedScope, setLoadedScope] = useState('');
   const [loadedMedia, setLoadedMedia] = useState('');
   useEffect(() => {
@@ -333,6 +390,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     requestedLevels: BiLevel[] = levels,
     range = { from: start, to: end },
     retryOnly = false,
+    onlyDate?: string,
   ) => {
     if (!validSelection) {
       setError('所选渠道不在当前产品范围内');
@@ -358,7 +416,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     const dates = Array.from({ length: dayCount }, (_, i) =>
       format(subDays(range.to, dayCount - i - 1), 'yyyy-MM-dd'),
     );
-    const requestedDates = retryOnly && sameScope ? failedDates : dates;
+    const requestedDates =
+      retryOnly && sameScope ? (onlyDate ? [onlyDate] : failedDates) : dates;
+    saveStored('sessionStorage', resumeKey, { ...currentView, preset: null });
     setFailedDates([]);
     if (!retryOnly) {
       setMellowScope(
@@ -396,11 +456,14 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     setSelectedCampaign(null);
     setLoadedScope(scope);
     setLoadedMedia(media);
-    setParams(
-      { ...(appId ? { appId } : {}), ...(media ? { media } : {}) },
-      { replace: true },
-    );
-    const failures: string[] = [];
+    if (activeRef.current)
+      setParams(
+        { ...(appId ? { appId } : {}), ...(media ? { media } : {}) },
+        { replace: true },
+      );
+    const failures: string[] = onlyDate
+      ? failedDates.filter((d) => d !== onlyDate)
+      : [];
     const next = new Map((sameScope ? days : []).map((day) => [day.date, day]));
     const parts = designer ? (['daily'] as const) : BI_SOURCES;
     // Nearby cached responses arrive in bursts. Show the first day promptly,
@@ -456,6 +519,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                     `已更新 ${updated}/${requestedDates.length} 天 · ${date} · ${message}`,
                   );
               },
+              resumeKey,
             );
           } catch (e) {
             if (abort.signal.aborted) throw e;
@@ -499,12 +563,69 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         displayDays();
       }
       if (!abort.signal.aborted) {
+        saveStored('sessionStorage', resumeKey, null);
         setBusy(false);
         setProgress('');
         setFailedDates(failures);
       }
     }
   };
+  const stopTask = useTask(
+    '/data',
+    '投放数据',
+    busy,
+    [
+      products.find((p) => String(p.appId) === appId)?.name || '全部产品',
+      media || '全部渠道',
+      levels.map((l) => BI_LEVELS[l]).join('/'),
+      progress,
+    ].join(' · '),
+    failedDates.length ? failedDates.length + ' 天未更新' : '',
+    () => {
+      controller.current?.abort();
+      saveStored('sessionStorage', resumeKey, null);
+      setBusy(false);
+      setProgress('');
+      setNotice('已停止等待，保留已返回数据。');
+      setFailedDates(
+        expectedDates.filter((date) => {
+          const d = days.find((row) => row.date === date);
+          return (
+            !d ||
+            (designer ? (['daily'] as const) : BI_SOURCES).some((k) =>
+              ['missing', 'stale'].includes(d[k].state),
+            )
+          );
+        }),
+      );
+    },
+    () => {
+      if (loadedScope === queryScope)
+        void load(
+          true,
+          levels,
+          { from: start, to: end },
+          failedDates.length > 0,
+        );
+      else setNotice('筛选已更改，请确认后查询。');
+    },
+  );
+  const recovered = useRef(false);
+  useEffect(() => {
+    if (
+      !recovery ||
+      recovered.current ||
+      !validSelection ||
+      appId !== recovery.appId ||
+      media !== recovery.media
+    )
+      return;
+    const timer = setTimeout(() => {
+      recovered.current = true;
+      void load();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [validSelection, appId, media]);
   const reportLevels = useMemo(
     () => days[0]?.levels || (days[0] ? [days[0].level] : levels),
     [days, levels],
@@ -541,7 +662,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const badRows = useMemo(() => {
     const bad = new Set<BiRow>();
     if (!standards.length) return bad;
-    const keys = columns.filter((c) =>
+    const keys = available.filter((c) =>
       ['cpi', 'cpm', 'd0Roas'].includes(c.key),
     );
     for (const row of rows) {
@@ -553,7 +674,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         bad.add(row);
     }
     return bad;
-  }, [rows, columns, standardFor, standards.length]);
+  }, [rows, available, standardFor, standards.length]);
   const facebookCampaignIds = useMemo(() => {
     const ids = new Set<string>();
     if (!designer && reportLevels.includes('campaigns')) {
@@ -630,13 +751,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         .sort(
           (a, b) =>
             (badFirst ? Number(badRows.has(b)) - Number(badRows.has(a)) : 0) ||
-            Number(b[sort] ?? -1) - Number(a[sort] ?? -1),
+            (a[sort] == null || b[sort] == null
+              ? Number(a[sort] == null) - Number(b[sort] == null)
+              : (ascending ? -1 : 1) * (Number(b[sort]) - Number(a[sort]))),
         ),
     [
       noSpend,
       rows,
       search,
       sort,
+      ascending,
       reportLevels,
       metaFilter,
       campaignMeta,
@@ -672,6 +796,13 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     observer.observe(moreRows.current);
     return () => observer.disconnect();
   }, [active, hasMore, rowLimit]);
+  const campaigns = useMemo(
+    () => (selectedCampaign ? filtered.filter((r) => r.campaignId) : []),
+    [filtered, selectedCampaign],
+  );
+  const selectedIndex = campaigns.findIndex(
+    (r) => r.key === selectedCampaign?.key,
+  );
   const detailRows = useMemo(
     () =>
       filtered.slice(0, rowLimit).map((row) => {
@@ -684,17 +815,21 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             className={badRows.has(row) ? 'bg-red-50/40' : ''}
           >
             <TableCell
-              className={`sticky left-0 z-10 min-w-72 max-w-96 border-r ${badRows.has(row) ? 'bg-red-50' : 'bg-white'}`}
+              className={`sticky left-0 z-10 w-[300px] min-w-[300px] max-w-[300px] border-r ${badRows.has(row) ? 'bg-red-50' : 'bg-white'}`}
             >
               {row.campaignId && reportLevels.includes('campaigns') ? (
                 <button
-                  className="max-w-96 whitespace-normal break-words text-left font-medium text-blue-700 hover:underline"
+                  title={row.label}
+                  className="line-clamp-2 whitespace-normal break-all text-left font-medium text-blue-700 hover:underline"
                   onClick={() => setSelectedCampaign(row)}
                 >
                   {row.label}
                 </button>
               ) : (
-                <p className="max-w-96 whitespace-normal break-words font-medium">
+                <p
+                  title={row.label}
+                  className="line-clamp-2 whitespace-normal break-all font-medium"
+                >
                   {reportLevels.length === 1 && reportLevels[0] === 'channels'
                     ? channelLabel(row.label)
                     : row.label}
@@ -726,6 +861,11 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               return (
                 <TableCell
                   key={c.key}
+                  style={styles.get(c.key)}
+                  onDoubleClick={() => {
+                    if (row[c.key] != null)
+                      void copyValue(String(row[c.key])).then(setCopied);
+                  }}
                   title={signal.label}
                   className={`whitespace-nowrap text-right tabular-nums ${signal.state === 'bad' ? 'bg-red-50 font-semibold text-red-700' : signal.state === 'good' ? 'bg-emerald-50 font-semibold text-emerald-700' : ''}`}
                 >
@@ -774,6 +914,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       badRows,
       reportLevels,
       columns,
+      styles,
       standardFor,
       designer,
       appId,
@@ -914,167 +1055,213 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           {notice}
         </div>
       )}
+      {copied && (
+        <div
+          role="status"
+          className="fixed bottom-5 left-1/2 z-50 rounded bg-slate-900 px-4 py-2 text-sm text-white"
+        >
+          {copied}
+        </div>
+      )}
       <section className="space-y-4 rounded-2xl border bg-white p-5">
-        <p className="text-xs text-slate-500">
-          展示 Doris 当前已入库数据，源头可能延迟；不是广告平台实时直连。
-        </p>
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-52 space-y-1">
-            <label className="block text-xs font-medium text-slate-500">
-              产品（可选）
-            </label>
-            <Select
-              value={appId || 'all'}
-              open={active && overlay === 'product'}
-              onOpenChange={(open) => setOverlay(open ? 'product' : undefined)}
-              onValueChange={(value) => {
-                const nextAppId = value === 'all' ? '' : value;
-                if (nextAppId !== appId) setMellowScope(null);
-                setAppId(nextAppId);
-                setMedia((current) =>
-                  !current ||
-                  products.some(
-                    (product) =>
-                      (!nextAppId || String(product.appId) === nextAppId) &&
-                      product.channel === current,
-                  )
-                    ? current
-                    : '',
-                );
-              }}
-              disabled={busy}
-            >
-              <SelectTrigger aria-label="产品">
-                <SelectValue placeholder="选择产品" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部产品</SelectItem>
-                {[...new Map(products.map((p) => [p.appId, p])).values()].map(
-                  (p) => (
-                    <SelectItem key={p.appId} value={String(p.appId)}>
-                      {p.name}
-                    </SelectItem>
-                  ),
-                )}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="min-w-40 space-y-1">
-            <label className="block text-xs font-medium text-slate-500">
-              渠道（可选）
-            </label>
-            <Select
-              value={media || 'all'}
-              open={active && overlay === 'channel'}
-              onOpenChange={(open) => setOverlay(open ? 'channel' : undefined)}
-              onValueChange={(value) => {
-                setMedia(value === 'all' ? '' : value);
-              }}
-              disabled={busy}
-            >
-              <SelectTrigger aria-label="渠道">
-                <SelectValue placeholder="选择渠道" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部渠道</SelectItem>
-                {availableMedia.map((m) => (
-                  <SelectItem key={m} value={m}>
-                    {channelLabel(m)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <label className="block text-xs font-medium text-slate-500">
-              日期范围
-            </label>
-            <DateRangeFilter
-              active={active}
-              from={start}
-              to={end}
-              disabled={busy}
-              change={(range) => {
-                setStart(range.from);
-                setEnd(range.to);
-                setQuickPreset(null);
-              }}
-            />
-          </div>
-          <Button
-            disabled={busy || !validSelection}
-            onClick={() => void load()}
+        <div className="flex items-center justify-between gap-2">
+          <SavedViews
+            storage={pref}
+            value={currentView}
+            busy={busy}
+            apply={(v) => {
+              const range = dates(v);
+              setStart(range.from);
+              setEnd(range.to);
+              setQuickPreset(v.preset);
+              setAppId(v.appId);
+              setMedia(v.media);
+              setLevels(v.levels);
+              setSort(v.sort);
+              setAscending(v.asc);
+              setBadFirst(v.badFirst);
+              setSearch('');
+              setMetaFilter(null);
+              setBadOnly(false);
+              setCollapsed(false);
+            }}
+          />
+          <button
+            className="shrink-0 text-xs text-blue-700"
+            onClick={() => setCollapsed(!collapsed)}
           >
-            {busy ? '读取中…' : '查询数据'}
-          </Button>
-          <Button
-            variant="outline"
-            disabled={busy || !validSelection}
-            onClick={() => void load(true)}
-          >
-            <RefreshCw className="mr-2 size-4" />
-            重新拉取
-          </Button>
+            {collapsed ? '展开筛选' : '收起筛选'}
+          </button>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-xs text-slate-500">快捷日期</span>
-          {(
-            [
-              ['today', '今天'],
-              ['yesterday', '昨天'],
-              ['thisWeek', '本周'],
-              ['lastWeek', '上周'],
-            ] as const
-          ).map(([preset, label]) => (
-            <Button
-              key={preset}
-              size="sm"
-              variant={quickPreset === preset ? 'default' : 'outline'}
-              aria-pressed={quickPreset === preset}
-              disabled={busy || !validSelection}
-              onClick={() => {
-                const range = paidGrowthQuickRange(preset);
-                setStart(range.from);
-                setEnd(range.to);
-                setQuickPreset(preset);
-              }}
-            >
-              {label}
-            </Button>
-          ))}
-          {!validSelection && (
-            <span className="text-xs text-slate-500">
-              所选渠道不在当前产品范围内
-            </span>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {BI_VIEW_LEVELS.map((key) => (
-            <Button
-              key={key}
-              size="sm"
-              disabled={busy || !validSelection}
-              variant={levels.includes(key) ? 'default' : 'ghost'}
-              aria-pressed={levels.includes(key)}
-              onClick={() => {
-                setLevels((current) =>
-                  current.includes(key)
-                    ? current.length === 1
-                      ? current
-                      : current.filter((item) => item !== key)
-                    : BI_VIEW_LEVELS.filter(
-                        (item) => current.includes(item) || item === key,
-                      ),
-                );
-              }}
-            >
-              {BI_LEVELS[key]}
-            </Button>
-          ))}
-          <span className="ml-auto self-center text-xs text-slate-500">
-            可组合多个维度；确认后点击查询数据 · 不自动预取其他维度 · 最多 31 天
-          </span>
-        </div>
+        {!collapsed && (
+          <>
+            <p className="text-xs text-slate-500">
+              展示 Doris 当前已入库数据，源头可能延迟；不是广告平台实时直连。
+            </p>
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="min-w-52 space-y-1">
+                <label className="block text-xs font-medium text-slate-500">
+                  产品（可选）
+                </label>
+                <Select
+                  value={appId || 'all'}
+                  open={active && overlay === 'product'}
+                  onOpenChange={(open) =>
+                    setOverlay(open ? 'product' : undefined)
+                  }
+                  onValueChange={(value) => {
+                    const nextAppId = value === 'all' ? '' : value;
+                    if (nextAppId !== appId) setMellowScope(null);
+                    setAppId(nextAppId);
+                    setMedia((current) =>
+                      !current ||
+                      products.some(
+                        (product) =>
+                          (!nextAppId || String(product.appId) === nextAppId) &&
+                          product.channel === current,
+                      )
+                        ? current
+                        : '',
+                    );
+                  }}
+                  disabled={busy}
+                >
+                  <SelectTrigger aria-label="产品">
+                    <SelectValue placeholder="选择产品" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部产品</SelectItem>
+                    {[
+                      ...new Map(products.map((p) => [p.appId, p])).values(),
+                    ].map((p) => (
+                      <SelectItem key={p.appId} value={String(p.appId)}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="min-w-40 space-y-1">
+                <label className="block text-xs font-medium text-slate-500">
+                  渠道（可选）
+                </label>
+                <Select
+                  value={media || 'all'}
+                  open={active && overlay === 'channel'}
+                  onOpenChange={(open) =>
+                    setOverlay(open ? 'channel' : undefined)
+                  }
+                  onValueChange={(value) => {
+                    setMedia(value === 'all' ? '' : value);
+                  }}
+                  disabled={busy}
+                >
+                  <SelectTrigger aria-label="渠道">
+                    <SelectValue placeholder="选择渠道" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部渠道</SelectItem>
+                    {availableMedia.map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {channelLabel(m)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-500">
+                  日期范围
+                </label>
+                <DateRangeFilter
+                  active={active}
+                  from={start}
+                  to={end}
+                  disabled={busy}
+                  change={(range) => {
+                    setStart(range.from);
+                    setEnd(range.to);
+                    setQuickPreset(null);
+                  }}
+                />
+              </div>
+              <Button
+                disabled={busy || !validSelection}
+                onClick={() => void load()}
+              >
+                {busy ? '读取中…' : '查询数据'}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy || !validSelection}
+                onClick={() => void load(true)}
+              >
+                <RefreshCw className="mr-2 size-4" />
+                重新拉取
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="mr-1 text-xs text-slate-500">快捷日期</span>
+              {(
+                [
+                  ['today', '今天'],
+                  ['yesterday', '昨天'],
+                  ['thisWeek', '本周'],
+                  ['lastWeek', '上周'],
+                ] as const
+              ).map(([preset, label]) => (
+                <Button
+                  key={preset}
+                  size="sm"
+                  variant={quickPreset === preset ? 'default' : 'outline'}
+                  aria-pressed={quickPreset === preset}
+                  disabled={busy || !validSelection}
+                  onClick={() => {
+                    const range = paidGrowthQuickRange(preset);
+                    setStart(range.from);
+                    setEnd(range.to);
+                    setQuickPreset(preset);
+                  }}
+                >
+                  {label}
+                </Button>
+              ))}
+              {!validSelection && (
+                <span className="text-xs text-slate-500">
+                  所选渠道不在当前产品范围内
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {BI_VIEW_LEVELS.map((key) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  disabled={busy || !validSelection}
+                  variant={levels.includes(key) ? 'default' : 'ghost'}
+                  aria-pressed={levels.includes(key)}
+                  onClick={() => {
+                    setLevels((current) =>
+                      current.includes(key)
+                        ? current.length === 1
+                          ? current
+                          : current.filter((item) => item !== key)
+                        : BI_VIEW_LEVELS.filter(
+                            (item) => current.includes(item) || item === key,
+                          ),
+                    );
+                  }}
+                >
+                  {BI_LEVELS[key]}
+                </Button>
+              ))}
+              <span className="ml-auto self-center text-xs text-slate-500">
+                可组合多个维度；确认后点击查询数据 · 不自动预取其他维度 · 最多
+                31 天
+              </span>
+            </div>
+          </>
+        )}
       </section>
       {!designer && reportLevels.includes('campaigns') && (
         <CampaignMetaFilters
@@ -1087,33 +1274,66 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       )}
       {busy && (
         <p role="status" className="text-sm text-blue-600">
-          {progress} · 保留同范围已加载数据
+          {progress} · 保留同范围已加载数据{' '}
+          <button className="ml-2 underline" onClick={stopTask}>
+            停止等待
+          </button>
         </p>
       )}
-      {dataTime && (
-        <p className="text-xs text-slate-500">
-          表中消耗最早抓取于{' '}
-          {new Date(dataTime).toLocaleString('zh-CN', {
-            timeZone: 'Asia/Shanghai',
-          })}
-        </p>
-      )}
-      {!busy && loadedScope === queryScope && failedDates.length > 0 && (
-        <Button
-          variant="outline"
-          onClick={() =>
-            void load(true, levels, { from: start, to: end }, true)
-          }
-        >
-          {failedDates.length} 天有指标未更新，点击重试
-          {failedSources.length
-            ? `（${failedSources.map((key) => sourceLabels[key]).join('、')}）`
-            : ''}
-        </Button>
+      {days.length > 0 && (
+        <div className="flex flex-wrap items-center gap-4 rounded-xl border bg-white px-4 py-3 text-xs">
+          <span className="text-emerald-700">
+            {
+              days.filter((d) =>
+                visibleParts.every((k) =>
+                  ['cached', 'fresh'].includes(d[k].state),
+                ),
+              ).length
+            }{' '}
+            天完整
+          </span>
+          <span className="text-amber-700">
+            {
+              days.filter((d) =>
+                visibleParts.some((k) => d[k].state === 'stale'),
+              ).length
+            }{' '}
+            天含旧值
+          </span>
+          <span className="text-red-700">
+            {
+              days.filter((d) =>
+                visibleParts.some((k) => d[k].state === 'missing'),
+              ).length
+            }{' '}
+            天缺失
+          </span>
+          {dataTime && (
+            <p className="text-xs text-slate-500">
+              表中消耗最早抓取于{' '}
+              {new Date(dataTime).toLocaleString('zh-CN', {
+                timeZone: 'Asia/Shanghai',
+              })}
+            </p>
+          )}
+          {!busy && loadedScope === queryScope && failedDates.length > 0 && (
+            <Button
+              variant="outline"
+              onClick={() =>
+                void load(true, levels, { from: start, to: end }, true)
+              }
+            >
+              {failedDates.length} 天未更新 · 仅补齐缺失
+              {failedSources.length
+                ? `（${failedSources.map((key) => sourceLabels[key]).join('、')}）`
+                : ''}
+            </Button>
+          )}
+        </div>
       )}
       {loadedScope && loadedScope !== queryScope && (
         <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
-          筛选条件已变化，下方仍是上一次查询，请点击查询数据。
+          筛选已变化，下方仍显示 {loadedScope}，请点击查询数据。
         </p>
       )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1182,8 +1402,23 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         </details>
       )}
       {days.length > 0 && (
-        <section className="rounded-2xl border bg-white p-4">
-          <h2 className="mb-3 font-semibold">每日数据与完整性</h2>
+        <details className="rounded-2xl border bg-white p-4">
+          <summary className="cursor-pointer font-semibold">
+            每日数据与完整性 · 查看详情
+          </summary>
+          {!busy &&
+            loadedScope === queryScope &&
+            failedDates.map((d) => (
+              <button
+                key={d}
+                className="mr-3 py-2 text-xs text-blue-700"
+                onClick={() =>
+                  void load(true, levels, { from: start, to: end }, true, d)
+                }
+              >
+                重试 {d}
+              </button>
+            ))}
           <div className="max-h-72 overflow-auto">
             <Table>
               <TableHeader>
@@ -1213,7 +1448,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               </TableBody>
             </Table>
           </div>
-        </section>
+        </details>
       )}
       <section className="overflow-hidden rounded-2xl border bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4">
@@ -1230,6 +1465,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             </p>
           </div>
           <div className="flex gap-2">
+            {controls}
             <Input
               aria-label="搜索明细"
               placeholder="搜索名称 / 系列 / 渠道"
@@ -1301,21 +1537,32 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         <div>
           <Table
             containerClassName="max-h-[65vh] overflow-auto"
-            className="border-separate border-spacing-0"
+            className={
+              'w-max border-separate border-spacing-0 ' +
+              (compact ? '[&_td]:py-1 [&_td]:text-xs' : '')
+            }
           >
             <TableHeader className="sticky top-0 z-30 bg-slate-50">
               <TableRow>
-                <TableHead className="sticky left-0 z-20 min-w-72 bg-slate-50">
+                <TableHead className="sticky left-0 z-20 w-[300px] min-w-[300px] max-w-[300px] bg-slate-50">
                   对象 / 产品 / 渠道
                 </TableHead>
                 {columns.map((c) => (
                   <TableHead
                     key={c.key}
-                    className="whitespace-nowrap text-right"
+                    style={styles.get(c.key)}
+                    className="relative whitespace-normal text-right"
                   >
-                    <button className="py-3" onClick={() => setSort(c.key)}>
+                    {resize(c)}
+                    <button
+                      className="py-3"
+                      onClick={() => {
+                        setAscending(sort === c.key ? !ascending : false);
+                        setSort(c.key);
+                      }}
+                    >
                       {c.label}
-                      {sort === c.key ? ' ↓' : ''}
+                      {sort === c.key ? (ascending ? ' ↑' : ' ↓') : ''}
                     </button>
                   </TableHead>
                 ))}
@@ -1366,6 +1613,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       {active && selectedCampaign && (
         <BiCampaignDetail
           key={`${selectedCampaign.appId}:${selectedCampaign.media}:${selectedCampaign.campaignId}:${days.at(-1)?.date}:${role}`}
+          previous={
+            selectedIndex > 0
+              ? () => setSelectedCampaign(campaigns[selectedIndex - 1])
+              : undefined
+          }
+          next={
+            selectedIndex >= 0 && selectedIndex < campaigns.length - 1
+              ? () => setSelectedCampaign(campaigns[selectedIndex + 1])
+              : undefined
+          }
           row={selectedCampaign}
           detailDays={days}
           entities={metaEntities}

@@ -650,7 +650,8 @@ export class PaidGrowthService {
           channel = normalizePaidMedia(String(row.media_source));
         const product = catalog.find(
           (p) =>
-            p.channel.toLowerCase() === channel.toLowerCase() &&
+            normalizePaidMedia(p.channel).toLowerCase() ===
+              channel.toLowerCase() &&
             (p.dorisAppId === appId ||
               (!p.dorisAppId &&
                 (p.name === name ||
@@ -668,8 +669,12 @@ export class PaidGrowthService {
     // The discovery query has no campaign name, so it cannot allocate W2A
     // spend. Expose Web as a selectable scope without inventing a spend value.
     const result = new Map<string, BiProduct>();
-    for (const product of products)
-      result.set(`${product.appId}:${product.channel}`, product);
+    for (const product of products) {
+      const key = `${product.appId}:${product.channel.toLowerCase()}`;
+      const existing = result.get(key);
+      if (existing) existing.spend += product.spend;
+      else result.set(key, product);
+    }
     for (const product of products) {
       if (product.channel !== 'facebook') continue;
       const key = `${product.appId}:facebook_web`;
@@ -701,7 +706,9 @@ export class PaidGrowthService {
     for (const product of catalog) {
       if (!product.dorisAppId) continue;
       const channel = normalizePaidMedia(product.channel);
-      result.set(`${product.dorisAppId}:${channel}`, {
+      const key = `${product.dorisAppId}:${channel.toLowerCase()}`;
+      if (result.has(key)) continue;
+      result.set(key, {
         appId: product.dorisAppId,
         name: product.name,
         channel,
@@ -734,20 +741,26 @@ export class PaidGrowthService {
       if (!Number.isFinite(appId) || appId <= 0 || !row.app_name) continue;
       const channel = normalizePaidMedia(String(row.media_source || ''));
       if (!channel) continue;
-      const key = `${appId}:${channel}`;
+      const key = `${appId}:${channel.toLowerCase()}`;
+      const previous = result.get(key);
       result.set(key, {
         appId,
         name: String(row.app_name),
         channel,
-        spend: Number(row.spend || 0),
-        productId: result.get(key)?.productId,
+        spend: (previous?.spend ?? 0) + Number(row.spend || 0),
+        productId: previous?.productId,
       });
     }
     for (const product of [...result.values()]) {
       if (product.channel !== 'facebook') continue;
       const key = `${product.appId}:facebook_web`;
       if (!result.has(key))
-        result.set(key, { ...product, channel: 'facebook_web', spend: 0 });
+        result.set(key, {
+          ...product,
+          channel: 'facebook_web',
+          spend: 0,
+          productId: undefined,
+        });
     }
     return [...result.values()];
   }
