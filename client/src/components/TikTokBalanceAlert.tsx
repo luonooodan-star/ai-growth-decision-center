@@ -16,13 +16,19 @@ export default function TikTokBalanceAlert({ username }: { username: string }) {
   useEffect(() => {
     const controller = new AbortController();
     let sequence = 0;
-    async function check() {
-      if (document.hidden) return;
+    let lastCheck = -Infinity;
+    async function check(event?: Event) {
+      if (
+        document.hidden ||
+        (event?.type === 'focus' && Date.now() - lastCheck < 15000)
+      )
+        return;
+      lastCheck = Date.now();
       const current = ++sequence;
       try {
         const { data } = await axios.get<{ alert: Alert | null }>(
           '/api/center/tiktok/balances/alert',
-          { signal: controller.signal },
+          { signal: controller.signal, timeout: 8000 },
         );
         if (!controller.signal.aborted && current === sequence)
           setAlert(data.alert);

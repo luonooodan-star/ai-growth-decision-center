@@ -14,13 +14,28 @@ import {
 import type { MetricStandardProduct } from '@shared/metric-signals';
 import { Button } from '@/components/ui/button';
 
+import {
+  createCatalogReader,
+  getBiProductOptions,
+  getRoasBuyerChannels,
+} from '@/api/paid-growth';
+
+function createCatalogs() {
+  return {
+    options: createCatalogReader(getBiProductOptions),
+    relations: createCatalogReader(getRoasBuyerChannels),
+  };
+}
+
 const StandardsContext = createContext<{
+  catalogs: ReturnType<typeof createCatalogs>;
   snapshot: StandardsSnapshot;
   refresh: (force?: boolean) => Promise<void>;
   publish: (products?: MetricStandardProduct[]) => void;
 } | null>(null);
 
 export function BiStandardsProvider({ children }: { children: ReactNode }) {
+  const [catalogs] = useState(createCatalogs);
   const [reader] = useState(createBiStandardsReader);
   const [snapshot, setSnapshot] = useState<StandardsSnapshot>({
     standards: [],
@@ -40,7 +55,7 @@ export function BiStandardsProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => () => reader.cancel(), [reader]);
   return (
-    <StandardsContext.Provider value={{ snapshot, refresh, publish }}>
+    <StandardsContext.Provider value={{ catalogs, snapshot, refresh, publish }}>
       {children}
     </StandardsContext.Provider>
   );
@@ -53,7 +68,11 @@ export function useStandardsCatalog() {
 }
 
 export function useBiStandards(active: boolean) {
-  const { snapshot, refresh: refreshStandards } = useStandardsCatalog();
+  const {
+    catalogs,
+    snapshot,
+    refresh: refreshStandards,
+  } = useStandardsCatalog();
   useEffect(() => {
     if (!active) return;
     let stopped = false;
@@ -92,5 +111,10 @@ export function useBiStandards(active: boolean) {
       </Button>
     </div>
   );
-  return { standards: snapshot.standards, standardsNotice, refreshStandards };
+  return {
+    catalogs,
+    standards: snapshot.standards,
+    standardsNotice,
+    refreshStandards,
+  };
 }

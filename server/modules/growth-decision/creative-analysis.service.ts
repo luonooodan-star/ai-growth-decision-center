@@ -137,13 +137,13 @@ export class CreativeAnalysisService {
           !!q.hourly,
           q.behaviorEvent,
         );
-        this.slices.track(task);
-        const cached = this.slices.read<CreativeAnalysisReport>(task);
+        const { entry: cached, error } =
+          this.slices.readTracked<CreativeAnalysisReport>(task);
         if (
           !cached ||
           (!allowStale &&
             Date.parse(cached.updatedAt) < reportCutoff(date) &&
-            !this.slices.error(task))
+            !error)
         )
           return;
         rows.push(...cached.data.rows);
@@ -151,7 +151,6 @@ export class CreativeAnalysisService {
         duplicates += cached.data.duplicateFirstOpenUsers;
         times.push(cached.updatedAt);
         cached.data.issues.forEach((i) => issues.add(i));
-        const error = this.slices.error(task);
         if (error) issues.add(`${date} 更新失败，保留缓存：${error}`);
       }
     if (q.end === today())
@@ -377,17 +376,16 @@ export class CreativeAnalysisService {
               !!q.hourly,
               q.behaviorEvent,
             );
-            this.slices.track(task);
-            let cached = !q.refresh
-              ? this.slices.read<CreativeAnalysisReport>(task)
-              : undefined;
+            const { entry, error } =
+              this.slices.readTracked<CreativeAnalysisReport>(task, q.refresh);
+            let cached = entry;
             if (
               cached &&
               Date.parse(cached.updatedAt) < reportCutoff(date) &&
-              !this.slices.error(task)
+              !error
             )
               cached = undefined;
-            if (!q.refresh && !cached && this.slices.error(task))
+            if (!q.refresh && !cached && error)
               throw new Error(
                 `${date} 暂无成功缓存；上次读取失败，请等待每日 10:00 更新或手动重新抓取。`,
               );

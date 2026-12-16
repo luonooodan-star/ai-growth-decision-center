@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SearchableFilter as FilterSelect } from './SearchableFilter';
 import { useAccountNames } from './useAccountNames';
-import { getBiChannelSpend, getBiProductOptions } from '@/api/paid-growth';
+import { getBiChannelSpend } from '@/api/paid-growth';
 import type { BiPart, BiProduct } from '@shared/paid-growth.interface';
 import { biPartChannelSpend } from '@shared/bi-summary';
 import { indexStandards } from '@shared/metric-signals';
@@ -38,7 +38,7 @@ const formatTime = (stamp: string | number) =>
 export default function AdAdjustmentPage() {
   const draftState = useAdjustmentDrafts();
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const { standards, standardsNotice } = useBiStandards(true);
+  const { catalogs, standards, standardsNotice } = useBiStandards(true);
   const standardFor = useMemo(() => indexStandards(standards), [standards]);
   const [setupError, setSetupError] = useState('');
   const [channelSpend, setChannelSpend] = useState<{
@@ -75,7 +75,8 @@ export default function AdAdjustmentPage() {
   useEffect(() => {
     let live = true;
     setSetupError('');
-    void getBiProductOptions()
+    void catalogs.options
+      .read(metadataRevision > 0)
       .then((p) => {
         if (live) setProducts(p);
       })
@@ -88,7 +89,7 @@ export default function AdAdjustmentPage() {
     return () => {
       live = false;
     };
-  }, [metadataRevision]);
+  }, [metadataRevision, catalogs]);
   useEffect(() => {
     setAccount('');
     setOptimizer('');

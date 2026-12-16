@@ -39,7 +39,6 @@ import {
 } from '@shared/paid-growth.interface';
 import {
   getBiDay,
-  getBiProductOptions,
   ReportConnectionError,
   syncBiProducts,
 } from '@/api/paid-growth';
@@ -250,10 +249,10 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     useState<Parameters<typeof BiTrend>[0]['scope']>(null);
   const [expectedDates, setExpectedDates] = useState<string[]>([]);
   const [params, setParams] = useSearchParams();
+  const productRevision = useRef(0);
   const [products, setProducts] = useState<BiProduct[]>([]);
-  const { standards, standardsNotice, refreshStandards } = useBiStandards(
-    active && !designer,
-  );
+  const { catalogs, standards, standardsNotice, refreshStandards } =
+    useBiStandards(active && !designer);
   const [badOnly, setBadOnly] = useState(false);
   const [badFirst, setBadFirst] = useState(true);
   const [appId, setAppId] = useState(params.get('appId') || '');
@@ -307,11 +306,20 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const validSelection = !media || availableMedia.includes(media);
   const queryScope = `${format(start, 'yyyy-MM-dd')} ～ ${format(end, 'yyyy-MM-dd')} / ${appId} / ${media} / ${levels.join(',')}`;
   useEffect(() => {
-    void getBiProductOptions()
-      .then(setProducts)
-      .catch((e) => setError(errorText(e)));
-    return () => controller.current?.abort();
-  }, []);
+    const revision = ++productRevision.current;
+    void catalogs.options
+      .read()
+      .then((rows) => {
+        if (revision === productRevision.current) setProducts(rows);
+      })
+      .catch((e) => {
+        if (revision === productRevision.current) setError(errorText(e));
+      });
+    return () => {
+      productRevision.current++;
+      controller.current?.abort();
+    };
+  }, [catalogs]);
   useEffect(() => {
     if (!products.length) return;
     if (appId && !products.some((p) => String(p.appId) === appId)) {
@@ -870,6 +878,8 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
                     setSyncing(true);
                     void syncBiProducts()
                       .then((p) => {
+                        productRevision.current++;
+                        catalogs.options.invalidate();
                         setProducts(p);
                         void refreshStandards(true);
                         setNotice(

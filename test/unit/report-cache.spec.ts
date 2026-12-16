@@ -66,6 +66,20 @@ describe('daily report persistence and 10:00 schedule', () => {
     jest.setSystemTime(new Date('2026-11-14T01:59:00Z'));
   });
   afterEach(() => jest.useRealTimers());
+  it('reads one daily payload per hit without rewriting an unchanged selection', async () => {
+    const { db, roas, bi } = setup();
+    await asUser(() => roas.query(query));
+    db.getBiCache.mockClear();
+    db.saveBiCache.mockClear();
+    await asUser(() => roas.query(query));
+    expect(
+      db.getBiCache.mock.calls.filter(([key]) =>
+        key.includes('daily-report-slice'),
+      ),
+    ).toHaveLength(1);
+    expect(db.saveBiCache).not.toHaveBeenCalled();
+    expect(bi.part).toHaveBeenCalledTimes(2);
+  });
   it('defines the Shanghai 10:00 boundary', () => {
     expect(reportCycle(new Date('2026-11-14T01:59:59Z'))).toBe('2026-11-13');
     expect(reportCycle(new Date('2026-11-14T02:00:00Z'))).toBe('2026-11-14');

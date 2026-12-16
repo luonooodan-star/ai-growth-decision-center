@@ -1,9 +1,5 @@
 import type { BuyerChannelOption } from '@shared/buyer-channel-options';
-import {
-  getBiProductOptions,
-  getRoasBuyerChannels,
-  getRoasReport,
-} from '../../api/paid-growth';
+import { getRoasReport } from '../../api/paid-growth';
 import type { BiProduct } from '@shared/paid-growth.interface';
 import {
   matchesRoasReport,
@@ -37,6 +33,7 @@ import {
   reportChannel,
   REPORT_CHANNEL_NAMES,
 } from '@shared/reference-report-filters';
+import { useStandardsCatalog } from './BiStandards';
 import AnalysisTabs from './AnalysisTabs';
 const input = 'rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm';
 const button =
@@ -78,6 +75,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     BuyerChannelOption[]
   >([]);
   const [channelError, setChannelError] = useState('');
+  const { catalogs } = useStandardsCatalog();
   const metadataPending = useRef(false);
   const metadataChecked = useRef(0);
   const loadChannelCatalog = useCallback(async () => {
@@ -86,12 +84,9 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     metadataChecked.current = Date.now();
     try {
       const [catalog, relations] = await Promise.allSettled([
-        getBiProductOptions(),
-        getRoasBuyerChannels(),
+        catalogs.options.read().then(setChannelCatalog),
+        catalogs.relations.read().then(setChannelRelations),
       ]);
-      if (catalog.status === 'fulfilled') setChannelCatalog(catalog.value);
-      if (relations.status === 'fulfilled')
-        setChannelRelations(relations.value);
       setChannelError(
         catalog.status === 'rejected' || relations.status === 'rejected'
           ? '渠道目录或优化师对应关系暂时读取失败，保留已有选项。'
@@ -102,7 +97,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     } finally {
       metadataPending.current = false;
     }
-  }, [behavior]);
+  }, [behavior, catalogs]);
   useEffect(() => {
     if (behavior) return;
     void loadChannelCatalog();

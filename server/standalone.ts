@@ -2,6 +2,10 @@ import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
+import {
+  reportPaths,
+  reportCompression,
+} from './common/utils/report-compression';
 import { json } from 'express';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { isMellowSharedRoute } from './common/utils/mellow-sharing';
@@ -68,12 +72,6 @@ async function bootstrap(): Promise<void> {
     '/api/growth-decision/adjustments/authorization-status',
     '/api/growth-decision/bi/standards',
     '/api/growth-decision/bi/metric-library',
-  ]);
-  const reportPaths = new Set([
-    '/api/growth-decision/bi/day',
-    '/api/growth-decision/bi/campaign-history',
-    '/api/growth-decision/bi/channel-spend',
-    '/api/growth-decision/roas-report',
   ]);
   const loopDelay = monitorEventLoopDelay({ resolution: 250 });
   loopDelay.enable();
@@ -287,6 +285,8 @@ async function bootstrap(): Promise<void> {
       }
     },
   );
+
+  app.use(reportCompression);
 
   app.useStaticAssets(clientDirectory, {
     setHeaders: (response: Response, file: string) => {

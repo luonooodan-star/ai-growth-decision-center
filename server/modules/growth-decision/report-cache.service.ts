@@ -73,13 +73,13 @@ export class ReportCacheService {
     end: string,
     platforms: ReportTask['platform'][],
   ) {
-    this.write(
-      this.tasks().filter(
-        (t) =>
-          t.kind !== kind ||
-          (t.date >= start && t.date <= end && platforms.includes(t.platform)),
-      ),
+    const tasks = this.tasks();
+    const retained = tasks.filter(
+      (t) =>
+        t.kind !== kind ||
+        (t.date >= start && t.date <= end && platforms.includes(t.platform)),
     );
+    if (retained.length !== tasks.length) this.write(retained);
   }
   isDue(t: ReportTask, cycle: string) {
     const key = this.key(t);
@@ -100,17 +100,22 @@ export class ReportCacheService {
       ? reportCycle(new Date(saved.updatedAt))
       : undefined;
   }
-  track(t: ReportTask, scheduled = false) {
+  // Read the registry and daily payload once, including on first access after
+  // a range change. Never retain either across requests or personal scopes.
+  readTracked<T>(t: ReportTask, refresh = false) {
     const tasks = this.tasks();
-    if (!tasks.some((x) => this.key(x) === this.key(t))) {
-      const completedCycle = this.savedCycle(t);
-      tasks.push({
-        ...t,
-        completedCycle,
-        attempt: scheduled ? '' : reportCycle(),
-      });
+    const key = this.key(t);
+    const current = tasks.find((item) => this.key(item) === key);
+    const entry = refresh && current ? undefined : this.read<T>(t);
+    if (!current) {
+      const completedCycle =
+        entry?.updatedAt && Number.isFinite(Date.parse(entry.updatedAt))
+          ? reportCycle(new Date(entry.updatedAt))
+          : undefined;
+      tasks.push({ ...t, completedCycle, attempt: reportCycle() });
       this.write(tasks);
     }
+    return { entry: refresh ? undefined : entry, error: current?.error };
   }
   mark(t: ReportTask, attempt: string, error?: string) {
     const tasks = this.tasks();
@@ -181,8 +186,5 @@ export class ReportCacheService {
       JSON.stringify({ data, updatedAt: new Date().toISOString() }),
     );
     this.mark({ ...t, completedCycle: reportCycle() }, reportCycle());
-  }
-  error(t: ReportTask) {
-    return this.tasks().find((x) => this.key(x) === this.key(t))?.error;
   }
 }

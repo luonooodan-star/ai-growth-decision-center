@@ -1,3 +1,4 @@
+import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { reportCutoff } from './report-freshness';
 import { dorisWorkPriority } from './doris-query-gate';
 import { ReportCacheService, reportCycle } from './report-cache.service';
@@ -38,21 +39,21 @@ export class RoasReportService {
       ) {
         progress?.(`正在读取 ${platform === 'ios' ? 'iOS' : '安卓'} · ${date}`);
         const task = { kind: 'roas' as const, date, platform, hourly: false };
-        this.cache.track(task);
-        const old = this.cache.read<RoasReport>(task);
+        if (coverage.length && coverage.length % 4 === 0) await yieldToIO();
+        const { entry: old, error: previousError } =
+          this.cache.readTracked<RoasReport>(task);
+        let error = previousError;
         const slice = { date, platform, complete: !!old };
         coverage.push(slice);
         let report = old?.data;
-        if (!q.refresh && !report && this.cache.error(task)) {
+        if (!q.refresh && !report && error) {
           issues.add(
             `${date} 暂无成功缓存；上次读取失败，请等待每日 10:00 更新或手动重新抓取。`,
           );
           continue;
         }
         const due =
-          old &&
-          Date.parse(old.updatedAt) < reportCutoff(date, 14) &&
-          !this.cache.error(task);
+          old && Date.parse(old.updatedAt) < reportCutoff(date, 14) && !error;
         if (q.refresh || !report || due) {
           const next = await this.fetchDay({
             ...q,
@@ -60,13 +61,13 @@ export class RoasReportService {
             end: date,
             platform,
           });
+          error = next.cacheable ? undefined : next.issues.join('；');
           if (next.cacheable) {
             this.cache.save(task, next);
             report = next;
             slice.complete = true;
           } else {
-            const message = next.issues.join('；');
-            this.cache.mark(task, reportCycle(), message);
+            this.cache.mark(task, reportCycle(), error);
             issues.add(`${date}：更新未完成${old ? '，保留上次成功缓存' : ''}`);
             next.issues.forEach((i) => issues.add(i));
             if (!report) report = next;
@@ -75,7 +76,6 @@ export class RoasReportService {
         rows.push(...report!.rows);
         report!.issues.forEach((i) => issues.add(i));
         if (report!.generatedAt) times.push(report!.generatedAt);
-        const error = this.cache.error(task);
         if (error) issues.add(`${date} 上次更新失败：${error}`);
       }
     return {

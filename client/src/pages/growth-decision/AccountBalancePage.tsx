@@ -81,6 +81,7 @@ function FacebookBalances() {
         method: manual ? 'post' : 'get',
         url: '/api/center/facebook/balances' + (manual ? '/refresh' : ''),
         signal: request.signal,
+        timeout: manual ? 600000 : 10000,
       });
       if (!request.signal.aborted) {
         setReport(data);
@@ -88,7 +89,11 @@ function FacebookBalances() {
       }
     } catch (e) {
       if (!request.signal.aborted) {
-        setReport(undefined);
+        if (
+          axios.isAxiosError(e) &&
+          [401, 403, 409].includes(e.response?.status ?? 0)
+        )
+          setReport(undefined);
         setError(
           axios.isAxiosError(e)
             ? e.response?.data?.message || '查询失败，请重试'
@@ -151,6 +156,7 @@ function FacebookBalances() {
       {error && (
         <p role="alert" className="text-red-700">
           {error}
+          {report?.updatedAt && ' · 下方显示上次读取的余额，请核对更新时间。'}
           {!shared && (
             <>
               {' '}

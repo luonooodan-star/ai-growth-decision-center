@@ -185,3 +185,35 @@ export const getRoasBuyerChannels = async (): Promise<BuyerChannelOption[]> =>
       { timeout: 10000 },
     )
   ).data;
+
+// Owned by the signed-in workspace. Coalesce overlapping page loads only within
+// that scope. Failed requests never become cached results.
+export function createCatalogReader<T>(fetchRows: () => Promise<T[]>) {
+  let pending: Promise<T[]> | undefined;
+  let saved: T[] | undefined;
+  let expires = 0;
+  return {
+    read(force = false) {
+      if (pending) return pending;
+      if (!force && saved && Date.now() < expires)
+        return Promise.resolve(saved);
+      const request = fetchRows()
+        .then((rows) => {
+          if (pending === request) {
+            saved = rows;
+            expires = Date.now() + 60000;
+          }
+          return rows;
+        })
+        .finally(() => {
+          if (pending === request) pending = undefined;
+        });
+      pending = request;
+      return request;
+    },
+    invalidate() {
+      pending = undefined;
+      saved = undefined;
+    },
+  };
+}

@@ -58,6 +58,7 @@ export default function TikTokBalancePage() {
         method: manual ? 'post' : 'get',
         url: '/api/center/tiktok/balances' + (manual ? '/refresh' : ''),
         signal: request.signal,
+        timeout: manual ? 600000 : 10000,
       });
       if (!request.signal.aborted) {
         setReport(data);
