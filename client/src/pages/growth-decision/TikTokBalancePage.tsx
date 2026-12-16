@@ -2,13 +2,14 @@ import { facebookBalanceProduct as accountProduct } from '@shared/facebook-balan
 import { useLocation } from 'react-router-dom';
 import { balanceOwner, balanceRisk } from '@shared/balance-risk';
 import { useWarnings, RiskCells } from './BalanceWarnings';
-import { useTask } from '@/components/WorkspaceTasks';
+import { indexItems } from './DeskTools';
+import { useTask, useWorkspaceScope } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button } from '@/components/ui/button';
 
-type Report =
+export type Report =
   | { configured: false }
   | {
       configured: true;
@@ -17,6 +18,7 @@ type Report =
       updatedAt?: string;
       rows: {
         id: string;
+        trend?: import('@shared/desk').BalancePoint[];
         averageSpend?: number;
         name: string;
         centers?: string[];
@@ -49,6 +51,7 @@ function remainingBudget(row: {
 }
 
 export default function TikTokBalancePage() {
+  const workspace = useWorkspaceScope();
   const [report, setReport] = useState<Report>();
   const [keyword, setKeyword] = useState('');
   const [error, setError] = useState('');
@@ -120,6 +123,24 @@ export default function TikTokBalancePage() {
       ]
     : [];
   const selected = products.includes(product) ? product : '';
+  useEffect(() => {
+    if (!report && !error) return;
+    const all = report?.configured ? report.rows : [];
+    indexItems(
+      workspace,
+      'TT',
+      all.map((r) => {
+        const risk = ttRisk(r, report, error);
+        return {
+          title: 'TT · ' + r.name + ' · ' + r.id,
+          path: '/balances?from=desk&channel=tt&account=' + r.id,
+          warning: ['failed', 'low', 'urgent', 'stale'].includes(risk.level)
+            ? risk.label
+            : undefined,
+        };
+      }),
+    );
+  }, [workspace, report, error]);
   const filtered = report?.configured
     ? report.rows
         .filter((row) => !selected || accountProduct(row.name) === selected)
@@ -138,24 +159,8 @@ export default function TikTokBalancePage() {
     controls,
     risks,
     reset,
-  } = useWarnings(filtered, (row) => {
-    const b = row.webBudget;
-    const raw =
-      b?.remaining ??
-      row.remaining ??
-      (!row.detailBalance ? row.balance : null);
-    const value = raw?.trim() ? Number(raw.replace(/,/g, '')) : NaN;
-    return balanceRisk({
-      left: Number.isFinite(value) ? value : null,
-      currency: b?.currency || row.currency,
-      owner: row.assignee || balanceOwner(row.name),
-      average: row.averageSpend,
-      failed: !!row.webBudgetError || !!error,
-      reminder: row.reminder,
-      updated:
-        b?.updatedAt || (report?.configured ? report.updatedAt : undefined),
-    });
-  });
+  } = useWarnings(filtered, (row) => ttRisk(row, report, error));
+
   useEffect(() => {
     const q = new URLSearchParams(location.search);
     if (
@@ -326,4 +331,26 @@ export default function TikTokBalancePage() {
       )}
     </section>
   );
+}
+
+export function ttRisk(
+  row: Extract<Report, { rows: unknown[] }>['rows'][number],
+  report: Report | undefined,
+  error: string,
+) {
+  const b = row.webBudget;
+  const raw =
+    b?.remaining ?? row.remaining ?? (!row.detailBalance ? row.balance : null);
+  const value = raw?.trim() ? Number(raw.replace(/,/g, '')) : NaN;
+  return balanceRisk({
+    left: Number.isFinite(value) ? value : null,
+    currency: b?.currency || row.currency,
+    owner: row.assignee || balanceOwner(row.name),
+    trend: row.trend,
+    average: row.averageSpend,
+    failed: !!row.webBudgetError || !!error,
+    reminder: row.reminder,
+    updated:
+      b?.updatedAt || (report?.configured ? report.updatedAt : undefined),
+  });
 }

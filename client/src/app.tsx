@@ -3,6 +3,7 @@ import React, { lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import Layout from './components/Layout';
 
+const DeskPage = lazy(() => import('./pages/growth-decision/DeskPage'));
 const AccountBalancePage = lazy(
   () => import('./pages/growth-decision/AccountBalancePage'),
 );
@@ -45,6 +46,7 @@ const RoutesComponent = () => {
   return (
     <Routes>
       <Route element={<Layout />}>
+        <Route path="desk" element={<DeskPage />} />
         <Route path="balances" element={<AccountBalancePage />} />
         <Route path="authorization" element={<AuthorizationPage />} />
         <Route index element={<ProductOverviewPage />} />

@@ -1,7 +1,8 @@
 import { useLocation } from 'react-router-dom';
 import { balanceOwner, balanceRisk } from '@shared/balance-risk';
 import { useWarnings, RiskCells } from './BalanceWarnings';
-import { useTask } from '@/components/WorkspaceTasks';
+import { indexItems } from './DeskTools';
+import { useTask, useWorkspaceScope } from '@/components/WorkspaceTasks';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -15,8 +16,11 @@ import {
 import { useAuthorization } from '@/components/AuthorizationContext';
 import TikTokBalancePage from './TikTokBalancePage';
 
-type Report = {
-  rows: (FacebookBalanceRow & { averageSpend?: number })[];
+export type Report = {
+  rows: (FacebookBalanceRow & {
+    trend?: import('@shared/desk').BalancePoint[];
+    averageSpend?: number;
+  })[];
   updatedAt?: string;
   error?: string;
 };
@@ -67,6 +71,7 @@ function remainingLabel(row: FacebookBalanceRow) {
 }
 
 function FacebookBalances() {
+  const workspace = useWorkspaceScope();
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -140,6 +145,24 @@ function FacebookBalances() {
         .filter(Boolean),
     ),
   ].sort();
+  useEffect(() => {
+    if (!report && !error) return;
+    const all = report?.rows || [];
+    indexItems(
+      workspace,
+      'FB',
+      all.map((r) => {
+        const risk = fbRisk(r, report, error);
+        return {
+          title: 'FB · ' + r.name + ' · ' + r.id,
+          path: '/balances?from=desk&channel=fb&account=' + r.id,
+          warning: ['failed', 'low', 'urgent', 'stale'].includes(risk.level)
+            ? risk.label
+            : undefined,
+        };
+      }),
+    );
+  }, [workspace, report, error]);
   const filtered =
     report?.rows
       .filter(
@@ -149,28 +172,10 @@ function FacebookBalances() {
             ('act_' + row.id).includes(query)),
       )
       .sort(compareRemaining) || [];
-  const { rows, controls, risks, reset } = useWarnings(filtered, (r) => {
-    const value = remaining(r);
-    const scale = centCurrencies.has(r.currency)
-      ? 100
-      : wholeCurrencies.has(r.currency)
-        ? 1
-        : 0;
-    return balanceRisk({
-      left:
-        typeof value === 'bigint' &&
-        scale &&
-        Number.isSafeInteger(Number(value))
-          ? Number(value) / scale
-          : null,
-      currency: r.currency,
-      owner: balanceOwner(r.name),
-      average: scale && r.averageSpend ? r.averageSpend / scale : undefined,
-      unlimited: value === '无上限',
-      failed: !!error,
-      updated: report?.updatedAt,
-    });
-  });
+  const { rows, controls, risks, reset } = useWarnings(filtered, (r) =>
+    fbRisk(r, report, error),
+  );
+
   useEffect(() => {
     const q = new URLSearchParams(location.search);
     if (
@@ -356,4 +361,32 @@ export default function AccountBalancePage() {
       )}
     </>
   );
+}
+
+export function fbRisk(
+  r: Extract<Report, { rows: unknown[] }>['rows'][number],
+  report: Report | undefined,
+  error: string,
+) {
+  const value = remaining(r);
+  const scale = centCurrencies.has(r.currency)
+    ? 100
+    : wholeCurrencies.has(r.currency)
+      ? 1
+      : 0;
+  return balanceRisk({
+    left:
+      typeof value === 'bigint' && scale && Number.isSafeInteger(Number(value))
+        ? Number(value) / scale
+        : null,
+    currency: r.currency,
+    owner: balanceOwner(r.name),
+    trend: scale
+      ? r.trend?.map((p) => ({ ...p, value: p.value / scale }))
+      : undefined,
+    average: scale && r.averageSpend ? r.averageSpend / scale : undefined,
+    unlimited: value === '无上限',
+    failed: !!error,
+    updated: report?.updatedAt,
+  });
 }

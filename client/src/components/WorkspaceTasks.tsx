@@ -160,6 +160,10 @@ export function useTask(
   }, [store, path, title, busy, detail, error]);
   return stop;
 }
+export function useMessages() {
+  const store = useContext(Tasks)!;
+  return useSyncExternalStore(store.subscribe, store.get);
+}
 export function TaskMenu() {
   const store = useContext(Tasks)!;
   const jobs = useSyncExternalStore(store.subscribe, store.get);

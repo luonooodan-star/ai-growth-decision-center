@@ -1,3 +1,4 @@
+import { DeskTools } from '../pages/growth-decision/DeskTools';
 import {
   Activity,
   Database,
@@ -224,7 +225,7 @@ const Layout = () => {
       value={{ ...connection, username, checking, refresh }}
     >
       <WorkspaceTasks key={paidScope} scope={paidScope}>
-        <BiStandardsProvider>
+        <BiStandardsProvider scope={paidScope}>
           <div className="min-h-screen bg-slate-50 text-foreground">
             <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
               <div className="mx-auto flex max-w-[1540px] flex-wrap items-center justify-between gap-3 px-5 py-3 lg:px-8">
@@ -242,6 +243,11 @@ const Layout = () => {
                   </div>
                 </div>
                 <nav className="order-last flex w-full items-center gap-1 overflow-x-auto whitespace-nowrap rounded-xl bg-slate-100 p-1 md:order-none md:w-auto">
+                  {username && connection.role === 'operator' && (
+                    <NavLink to="/desk" className={navClass}>
+                      今日工作台
+                    </NavLink>
+                  )}
                   <NavLink to="/data" className={navClass}>
                     <Database className="size-3.5" />
                     投放数据
@@ -297,6 +303,7 @@ const Layout = () => {
                   </div>
                   {username && (
                     <div className="mt-1 flex gap-3 rounded-lg bg-slate-50 px-2 py-1">
+                      {connection.role === 'operator' && <DeskTools />}
                       <TaskMenu />
                       <ConnectionMenu />
                     </div>

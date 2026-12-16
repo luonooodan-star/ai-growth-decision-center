@@ -1,7 +1,32 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 export const dorisWorkPriority = new AsyncLocalStorage<'background'>();
 /** Two total permits; background work may use at most one, behind interactive work. */
+export const queryHealth = {
+  active: 0,
+  waiting: 0,
+  completed: 0,
+  failed: 0,
+  expired: 0,
+  merged: 0,
+  hits: 0,
+  misses: 0,
+  lastSuccess: 0,
+  lastFailure: 0,
+  paused: 0,
+};
 export class DorisQueryGate {
+  private failures = new Map<string, { count: number; at: number }>();
+  private check(scope: string, background: boolean) {
+    const last = this.failures.get(scope);
+    if (
+      last &&
+      last.count >= 3 &&
+      Date.now() - last.at < (background ? 60000 : 15000)
+    ) {
+      queryHealth.paused++;
+      throw new Error('Doris 连续连接失败，已暂停排队，请稍后补抓。');
+    }
+  }
   private active = 0;
   private backgroundActive = 0;
   private lastInteractiveAt = 0;
@@ -49,6 +74,7 @@ export class DorisQueryGate {
       this.lastTurn.set(item.scope, ++this.turn);
       if (this.lastTurn.size > this.maxWaiting + 2)
         this.lastTurn.delete(this.lastTurn.keys().next().value!);
+      queryHealth.waiting--;
       this.active++;
       if (item.background) this.backgroundActive++;
       item.resolve();
@@ -60,6 +86,7 @@ export class DorisQueryGate {
     background = false,
   ): Promise<T> {
     if (!background) this.lastInteractiveAt = Date.now();
+    this.check(scope, background);
     if (
       background &&
       this.waiting.filter((item) => item.background).length >=
@@ -75,16 +102,49 @@ export class DorisQueryGate {
         resolve,
         timer: setTimeout(() => {
           const index = this.waiting.indexOf(entry);
-          if (index >= 0) this.waiting.splice(index, 1);
+          if (index >= 0) {
+            this.waiting.splice(index, 1);
+            queryHealth.waiting--;
+            queryHealth.expired++;
+          }
           reject(new Error('Doris 查询排队超时，请稍后重试；保留已有缓存'));
         }, this.waitMs),
       };
+      queryHealth.waiting++;
       this.waiting.push(entry);
       this.dispatch();
     });
+    queryHealth.active++;
     try {
-      return await action();
+      this.check(scope, background);
+      try {
+        const value = await action();
+        queryHealth.completed++;
+        queryHealth.lastSuccess = Date.now();
+        this.failures.delete(scope);
+        return value;
+      } catch (e) {
+        queryHealth.failed++;
+        queryHealth.lastFailure = Date.now();
+        if (
+          e instanceof Error &&
+          /ECONN|ETIMEDOUT|timeout|fetch failed|超时|连接中断|socket hang up/i.test(
+            e.message,
+          )
+        ) {
+          const now = Date.now(),
+            last = this.failures.get(scope);
+          this.failures.set(scope, {
+            count: last && now - last.at < 120000 ? last.count + 1 : 1,
+            at: now,
+          });
+          if (this.failures.size > 128)
+            this.failures.delete(this.failures.keys().next().value!);
+        }
+        throw e;
+      }
     } finally {
+      queryHealth.active--;
       this.active--;
       if (background) this.backgroundActive--;
       else this.lastInteractiveAt = Date.now();

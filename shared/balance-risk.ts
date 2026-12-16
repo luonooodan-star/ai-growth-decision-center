@@ -41,6 +41,7 @@ export function recordSpend(
     return ((spent - base.spent) * 24 * hour) / (at - base.at);
 }
 export type RiskInput = {
+  trend?: import('./desk').BalancePoint[];
   left: number | null;
   currency: string;
   average?: number;

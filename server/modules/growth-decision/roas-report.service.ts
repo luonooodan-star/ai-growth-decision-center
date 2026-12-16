@@ -1,3 +1,9 @@
+import { biRows } from '@shared/paid-growth';
+import { roasTotals } from '@shared/roas-report';
+import type { Desk } from '@shared/desk';
+import { ForbiddenException } from '@nestjs/common';
+import { centerIdentity } from '../../common/utils/center-identity';
+import { readCenterRole } from '../../common/utils/center-role';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { reportCutoff } from './report-freshness';
 import { dorisWorkPriority } from './doris-query-gate';
@@ -13,6 +19,77 @@ export class RoasReportService {
     private readonly bi: PaidGrowthService,
     private readonly cache: ReportCacheService,
   ) {}
+  async desk(date: string): Promise<Desk> {
+    const who = centerIdentity.getStore();
+    if (!who || (await readCenterRole(who)) !== 'operator')
+      throw new ForbiddenException();
+    const day = await this.bi.day(
+      { date, level: 'products', levels: 'products,channels,optimizers' },
+      undefined,
+      true,
+    );
+    const audit: Desk['audit'] = [];
+    const tasks = this.cache.tasks();
+    for (const platform of ['ios', 'android'] as const) {
+      const entry = this.cache.read<RoasReport>({
+        kind: 'roas',
+        platform,
+        date,
+        hourly: false,
+      });
+      if (!entry) continue;
+      const { rows, issues, generatedAt } = entry.data;
+      const totals = roasTotals(rows),
+        d = totals.days[0];
+      const failed = tasks.some(
+        (t) =>
+          t.kind === 'roas' &&
+          t.date === date &&
+          t.platform === platform &&
+          t.error,
+      );
+      audit.push({
+        appId: platform === 'ios' ? 3 : 12,
+        spend: totals.spend,
+        revenue:
+          rows.length && d.matureCount === rows.length ? d.revenue : null,
+        d7: totals.days[7].maturePercent,
+        at: generatedAt,
+        warning: failed
+          ? 'ROAS 更新失败'
+          : Date.parse(entry.updatedAt) < reportCutoff(date, 0)
+            ? 'ROAS 首日快照过期'
+            : issues.some((i) => i.includes('不是 Asia/Shanghai'))
+              ? '媒体时区待核对'
+              : undefined,
+      });
+    }
+    const extras: Desk['extras'] = [];
+    const seen = new Set<string>();
+    for (const r of day.daily.rows) {
+      const id = String(r.campaign_id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      extras.push({
+        id,
+        name: String(r.campaign_name || id),
+        appId: Number(r.app_id),
+        media: String(r.media_source || ''),
+        level: 'campaigns',
+      });
+      if (extras.length >= 500) break;
+    }
+    return {
+      date,
+      updatedAt: day.daily.updatedAt,
+      incomeAt: day.revenue.updatedAt,
+      stale: day.daily.state !== 'cached' || day.revenue.state !== 'cached',
+      rows: biRows([day]),
+      baseline: this.bi.deskBaseline(day),
+      audit,
+      extras,
+    };
+  }
   async query(
     q: CreativeAnalysisQuery,
     progress?: (message: string) => void,
@@ -40,23 +117,36 @@ export class RoasReportService {
         progress?.(`正在读取 ${platform === 'ios' ? 'iOS' : '安卓'} · ${date}`);
         const task = { kind: 'roas' as const, date, platform, hourly: false };
         if (coverage.length && coverage.length % 4 === 0) await yieldToIO();
-        const { entry: old, error: previousError } =
-          this.cache.readTracked<RoasReport>(task);
+        const {
+          entry: old,
+          error: previousError,
+          attempt,
+        } = this.cache.readTracked<RoasReport>(task);
         let error = previousError;
         const slice = { date, platform, complete: !!old };
+        const repair = q.retryFailed === true;
         coverage.push(slice);
         let report = old?.data;
-        if (!q.refresh && !report && error) {
+        if (
+          !repair &&
+          !q.refresh &&
+          !report &&
+          error &&
+          attempt === reportCycle()
+        ) {
           issues.add(
             `${date} 暂无成功缓存；上次读取失败，请等待每日 10:00 更新或手动重新抓取。`,
           );
           continue;
         }
         const due =
-          old && Date.parse(old.updatedAt) < reportCutoff(date, 14) && !error;
-        if (q.refresh || !report || due) {
+          old &&
+          Date.parse(old.updatedAt) < reportCutoff(date, 14) &&
+          (!error || attempt !== reportCycle());
+        if (repair ? !report || !!error : q.refresh || !report || due) {
           const next = await this.fetchDay({
             ...q,
+            refresh: repair ? !!error : q.refresh,
             start: date,
             end: date,
             platform,

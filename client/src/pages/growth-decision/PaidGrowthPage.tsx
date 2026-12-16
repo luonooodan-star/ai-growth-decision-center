@@ -1,3 +1,5 @@
+import { detect } from '@shared/desk';
+import { indexItems } from './DeskTools';
 import { QuickActions, PageLinks } from './ReportLinks';
 import { usePaidComparison } from './PaidComparison';
 import {
@@ -243,7 +245,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
   const designer = role === 'designer';
   const available = designer ? designerColumns : allColumns;
   const pref = 'paid:v1:' + username + ':' + role;
-  const resumeKey = 'paid-active:' + useWorkspaceScope();
+  const workspace = useWorkspaceScope();
+  const resumeKey = 'paid-active:' + workspace;
+  const retryRef = useRef(false);
   const [recovery] = useState(() =>
     readStored<ReturnType<typeof initialFilter>>(
       'sessionStorage',
@@ -359,9 +363,15 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         setQuickPreset(null);
       }
       setLevels(
-        requested.get('buyer') ? ['optimizers'] : ['products', 'channels'],
+        requested.get('level') === 'campaigns'
+          ? ['campaigns']
+          : requested.get('level') === 'creatives'
+            ? ['creatives']
+            : requested.get('buyer')
+              ? ['optimizers']
+              : ['products', 'channels'],
       );
-      setSearch(requested.get('buyer') || '');
+      setSearch(requested.get('term') || requested.get('buyer') || '');
       setMetaFilter(null);
       setBadOnly(false);
       setCollapsed(false);
@@ -432,6 +442,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     setError('');
     setNotice('');
     const scope = `${format(range.from, 'yyyy-MM-dd')} ～ ${format(range.to, 'yyyy-MM-dd')} / ${appId} / ${media} / ${requestedLevels.join(',')}`;
+    retryRef.current = false;
     const sameScope = loadedScope === scope;
     if (!sameScope) {
       setRowLimit(100);
@@ -590,6 +601,16 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         saveStored('sessionStorage', resumeKey, null);
         setBusy(false);
         setProgress('');
+        retryRef.current =
+          !retryOnly &&
+          (connectionInterrupted ||
+            [...next.values()].some((d) =>
+              parts.some((k) =>
+                /超时|连接失败|暂停排队|query_metric|网络中断/.test(
+                  d[k].message || '',
+                ),
+              ),
+            ));
         setFailedDates(failures);
       }
     }
@@ -634,6 +655,34 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
       else setNotice('筛选已更改，请确认后查询。');
     },
   );
+  useEffect(() => {
+    if (
+      busy ||
+      !active ||
+      loadedScope !== queryScope ||
+      !failedDates.length ||
+      !retryRef.current
+    )
+      return;
+    let due = false;
+    const resume = () => {
+      if (!due || !retryRef.current || document.hidden || !navigator.onLine)
+        return;
+      retryRef.current = false;
+      void load(true, levels, { from: start, to: end }, true);
+    };
+    const timer = window.setTimeout(() => {
+      due = true;
+      resume();
+    }, 20000);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [active, busy, loadedScope, queryScope, failedDates]);
   const recovered = useRef(false);
   useEffect(() => {
     if (
@@ -655,6 +704,44 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
     [days, levels],
   );
   const rows = useMemo(() => biRows(days), [days]);
+  useEffect(() => {
+    if (designer || busy || loadedScope !== queryScope || !rows.length) return;
+    const level = reportLevels.includes('creatives')
+      ? 'creatives'
+      : reportLevels.includes('campaigns')
+        ? 'campaigns'
+        : 'products';
+    indexItems(
+      workspace,
+      'paid-' + level,
+      rows.slice(0, 600).map((r) => ({
+        warning:
+          days.length === 1 &&
+          days[0].daily.state !== 'stale' &&
+          days[0].revenue.state !== 'stale'
+            ? detect(r)[0]
+            : undefined,
+        title: r.label + ' · ' + r.appName + ' · ' + (r.campaignId || ''),
+        path:
+          '/data?' +
+          new URLSearchParams({
+            from: 'roas',
+            level,
+            appId: r.appId ? String(r.appId) : appId,
+            media: media || '',
+            term:
+              level === 'products'
+                ? ''
+                : level === 'creatives'
+                  ? r.label
+                  : r.campaignId || r.label,
+            start: format(start, 'yyyy-MM-dd'),
+            end: format(end, 'yyyy-MM-dd'),
+          }),
+      })),
+    );
+  }, [rows, busy, queryScope, loadedScope, workspace, designer, reportLevels]);
+  const [wide, setWide] = useState(false);
   const summary = useMemo(() => biSummaryFromRows(rows), [rows]);
   const displayedSpend = useMemo(
     () => (loadedMedia ? biChannelSpend(days, loadedMedia) : summary.spend),
@@ -781,7 +868,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
             : values?.includes(metaFilter.value);
         })
         .filter((r) =>
-          `${r.appName} ${r.media} ${r.label} ${r.campaignName || ''}`
+          `${r.appName} ${r.media} ${r.label} ${r.campaignName || ''} ${r.campaignId || ''}`
             .toLowerCase()
             .includes(search.toLowerCase()),
         )
@@ -1408,6 +1495,7 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
               }
             >
               {failedDates.length} 天未更新 · 仅补齐缺失
+              {retryRef.current ? ' · 稍后自动重试一次' : ''}
               {failedSources.length
                 ? `（${failedSources.map((key) => sourceLabels[key]).join('、')}）`
                 : ''}
@@ -1565,6 +1653,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
           </div>
           <div className="flex gap-2">
             {controls}
+            <Button variant="outline" onClick={() => setWide((v) => !v)}>
+              {wide ? '恢复高度' : '展开表格'}
+            </Button>
             <Input
               aria-label="搜索明细"
               placeholder="搜索名称 / 系列 / 渠道"
@@ -1635,7 +1726,9 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         )}
         <div>
           <Table
-            containerClassName="max-h-[65vh] overflow-auto"
+            containerClassName={
+              wide ? 'max-h-[86vh] overflow-auto' : 'max-h-[65vh] overflow-auto'
+            }
             className={
               'w-max border-separate border-spacing-0 ' +
               (compact ? '[&_td]:py-1 [&_td]:text-xs' : '')

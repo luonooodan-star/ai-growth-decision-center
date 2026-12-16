@@ -44,9 +44,9 @@ export async function fetchMetricCatalog<T extends MetricStandardProduct>(
 export const standardsInterval = 5 * 60000;
 
 // One in-memory snapshot per authenticated workspace, shared across report pages.
-export function createBiStandardsReader() {
+export function createBiStandardsReader(saved?: StandardsSnapshot) {
   let nextRead = 0;
-  let current: StandardsSnapshot = { standards: [] };
+  let current: StandardsSnapshot = saved ?? { standards: [] };
   let pending: Promise<StandardsSnapshot | undefined> | undefined;
   let controller: AbortController | undefined;
   function read(force = false): Promise<StandardsSnapshot | undefined> {

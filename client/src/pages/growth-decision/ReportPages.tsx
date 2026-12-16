@@ -224,6 +224,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
     behaviorEvent?: string,
     hourPlatform?: 'android' | 'ios',
     existingJob?: string,
+    retryFailed = false,
   ) => {
     if (hourDate) setHourReport(undefined);
     const controller = new AbortController();
@@ -236,6 +237,7 @@ function ReportPage({ behavior }: { behavior: boolean }) {
       end: hourDate || format(to, 'yyyy-MM-dd'),
       platform: hourPlatform || platform,
       refresh,
+      ...(retryFailed ? { retryFailed: true } : {}),
       behaviorDetail: behavior,
       hourly: !!hourDate,
       ...(hourDate ? { behaviorEvent } : {}),
@@ -553,6 +555,37 @@ function ReportPage({ behavior }: { behavior: boolean }) {
         >
           重新抓取
         </button>
+        {!behavior && (
+          <Link
+            className="text-sm text-blue-700"
+            to={'/desk?date=' + scope.end}
+          >
+            核对 {scope.end} 投放 →
+          </Link>
+        )}
+        {!behavior &&
+          covered &&
+          (!complete ||
+            roas?.issues.some(
+              (i) => i.includes('更新失败') || i.includes('更新未完成'),
+            )) && (
+            <button
+              className={input}
+              disabled={busy}
+              onClick={() =>
+                void query(
+                  false,
+                  undefined,
+                  undefined,
+                  undefined,
+                  undefined,
+                  true,
+                )
+              }
+            >
+              仅补失败日期
+            </button>
+          )}
         {busy && (
           <button className={input} onClick={stopTask}>
             停止等待

@@ -34,12 +34,57 @@ const StandardsContext = createContext<{
   publish: (products?: MetricStandardProduct[]) => void;
 } | null>(null);
 
-export function BiStandardsProvider({ children }: { children: ReactNode }) {
+export function BiStandardsProvider({
+  children,
+  scope,
+}: {
+  children: ReactNode;
+  scope?: string;
+}) {
   const [catalogs] = useState(createCatalogs);
-  const [reader] = useState(createBiStandardsReader);
-  const [snapshot, setSnapshot] = useState<StandardsSnapshot>({
-    standards: [],
+  const storageKey = 'standards:' + scope;
+  const [initial] = useState(() => {
+    let saved: StandardsSnapshot | undefined;
+    try {
+      const value = JSON.parse(sessionStorage.getItem(storageKey) || 'null');
+      if (
+        scope &&
+        value?.updatedAt &&
+        Date.now() - value.updatedAt < 86400000 &&
+        Array.isArray(value.standards) &&
+        value.standards.every(
+          (r: MetricStandardProduct) =>
+            r &&
+            typeof r.channel === 'string' &&
+            Array.isArray(r.metrics) &&
+            r.metrics.every((m) => m && typeof m.key === 'string'),
+        )
+      )
+        saved = value;
+    } catch {
+      /* storage optional */
+    }
+    return saved;
   });
+  const [reader] = useState(() => createBiStandardsReader(initial));
+  const [snapshot, setSnapshot] = useState<StandardsSnapshot>(
+    initial
+      ? {
+          ...initial,
+          warning: '正在后台校验指标标准，暂用本次会话上次成功读取的标准。',
+        }
+      : { standards: [] },
+  );
+  useEffect(() => {
+    if (!scope) return;
+    try {
+      if (snapshot.updatedAt && !snapshot.warning)
+        sessionStorage.setItem(storageKey, JSON.stringify(snapshot));
+      else if (!snapshot.updatedAt) sessionStorage.removeItem(storageKey);
+    } catch {
+      /* optional cache */
+    }
+  }, [snapshot, scope, storageKey]);
   const refresh = useCallback(
     async (force = false) => {
       const next = await reader.read(force);

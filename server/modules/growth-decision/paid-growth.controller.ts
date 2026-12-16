@@ -1,5 +1,6 @@
+import { health, maintenance } from './workspace-health';
 import { ReportWaitService } from './report-wait.service';
-import { Controller, Get, Headers, Post, Query } from '@nestjs/common';
+import { Controller, Get, Header, Headers, Post, Query } from '@nestjs/common';
 import type {
   BiCampaignHistoryQuery,
   BiQuery,
@@ -18,6 +19,14 @@ export class PaidGrowthController {
     private readonly db: LocalDatabaseService,
     private readonly adjustment: AdAdjustmentService,
   ) {}
+  @Get('health')
+  @Header('Cache-Control', 'private, no-store')
+  health() {
+    return health();
+  }
+  @Post('maintenance') maintenance(@Headers('x-storage-action') mode: string) {
+    return maintenance(mode);
+  }
   @Get('storage-status') storageStatus() {
     return this.db.checkReportStorage();
   }

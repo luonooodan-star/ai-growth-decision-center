@@ -115,7 +115,11 @@ export class ReportCacheService {
       tasks.push({ ...t, completedCycle, attempt: reportCycle() });
       this.write(tasks);
     }
-    return { entry: refresh ? undefined : entry, error: current?.error };
+    return {
+      entry: refresh ? undefined : entry,
+      error: current?.error,
+      attempt: current?.attempt,
+    };
   }
   mark(t: ReportTask, attempt: string, error?: string) {
     const tasks = this.tasks();

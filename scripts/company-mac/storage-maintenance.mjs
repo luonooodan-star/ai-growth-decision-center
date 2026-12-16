@@ -70,7 +70,7 @@ export function pruneOldBuilds(root, now = Date.now()) {
 const cacheTables = [
   [
     'growth_bi_cache',
-    "julianday(json_extract(payload, '$.updatedAt')) < julianday('now', '-90 days') AND (instr(cache_key, 'bi_ads.') > 0 OR instr(cache_key, ':creative-funnel:') > 0 OR instr(cache_key, ':daily-report-slice:') > 0)",
+    "julianday(json_extract(payload, '$.updatedAt')) < julianday('now', '-90 days') AND (instr(cache_key, 'bi_ads.') > 0 OR instr(cache_key, ':creative-funnel:') > 0 OR instr(cache_key, ':daily-report-slice:') > 0 OR instr(cache_key, ':intraday:v1:') > 0 OR instr(cache_key, ':desk:v1:') > 0)",
   ],
   [
     'growth_fetch_checkpoint',

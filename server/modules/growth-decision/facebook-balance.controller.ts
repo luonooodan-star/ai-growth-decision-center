@@ -1,3 +1,4 @@
+import { trackBalance, type BalancePoint } from '@shared/desk';
 import { recordSpend, type SpendHistory } from '@shared/balance-risk';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import { facebookBalanceSource } from '@shared/facebook-balances';
@@ -29,7 +30,10 @@ type Snapshot = {
   history?: SpendHistory;
   slot: number;
   binding: number;
-  rows: (FacebookBalanceRow & { averageSpend?: number })[];
+  rows: (FacebookBalanceRow & {
+    trend?: BalancePoint[];
+    averageSpend?: number;
+  })[];
   updatedAt?: string;
   error?: string;
 };
@@ -105,25 +109,44 @@ export class FacebookBalanceController {
   list() {
     return this.viewerReport(false);
   }
+  @Get('snapshot')
+  @Header('Cache-Control', 'private, no-store')
+  snapshot() {
+    return this.viewerReport(false, true);
+  }
   @Post('refresh')
   @Header('Cache-Control', 'private, no-store')
   refresh() {
     return this.viewerReport(true);
   }
 
-  private async viewerReport(force: boolean) {
-    const { history, ...report } = await this.authorizedReport(force);
+  private async viewerReport(force: boolean, cacheOnly = false) {
+    const { history, ...report } = await this.authorizedReport(
+      force,
+      cacheOnly,
+    );
     return report;
   }
-  private async authorizedReport(force: boolean) {
+  private async authorizedReport(force: boolean, cacheOnly = false) {
     const viewer = centerIdentity.getStore();
     if (!viewer) throw new UnauthorizedException('请登录决策中心');
     const source = facebookBalanceSource(viewer);
-    if (source === viewer) return this.report(force);
+    if (source === viewer)
+      return this.report(
+        force,
+        cacheOnly ? null : scheduledBalanceMinute(),
+        cacheOnly,
+      );
     if ((await readCenterRole(source).catch(() => null)) !== 'operator')
       throw new BadRequestException('growth 当前无法提供共享 FB 余额');
     try {
-      return await centerIdentity.run(source, () => this.report(force));
+      return await centerIdentity.run(source, () =>
+        this.report(
+          force,
+          cacheOnly ? null : scheduledBalanceMinute(),
+          cacheOnly,
+        ),
+      );
     } catch (error) {
       if (error instanceof UnauthorizedException)
         throw new BadRequestException(
@@ -133,7 +156,11 @@ export class FacebookBalanceController {
     }
   }
 
-  private async report(force: boolean, slot = scheduledBalanceMinute()) {
+  private async report(
+    force: boolean,
+    slot = scheduledBalanceMinute(),
+    cacheOnly = false,
+  ) {
     const user = centerIdentity.getStore();
     if (!user) throw new UnauthorizedException('请登录决策中心');
     const binding = bindings().get(user);
@@ -141,7 +168,7 @@ export class FacebookBalanceController {
       throw new UnauthorizedException('请在「授权与连接」绑定我的 Meta');
     const file = join(folder(), user + '.json');
     const current = this.pending.get(user);
-    if (current) {
+    if (current && !cacheOnly) {
       const result = await current;
       if (result.binding !== binding || bindings().get(user) !== binding)
         throw new UnauthorizedException('个人 Meta 授权已变化，请刷新');
@@ -190,6 +217,7 @@ export class FacebookBalanceController {
       } while (after);
       const history: SpendHistory = {};
       const now = Date.now();
+      const trends = new Map(snapshot.rows.map((r) => [r.id, r]));
       const rows = [...accounts.values()].map((row) => {
         if (
           !row.amount_spent ||
@@ -205,7 +233,20 @@ export class FacebookBalanceController {
           now,
           Number(row.amount_spent),
         );
-        return averageSpend ? { ...row, averageSpend } : row;
+        const old = trends.get(row.id);
+        const cap = Number(row.spend_cap);
+        const trend = trackBalance(
+          old?.currency === row.currency ? old.trend : undefined,
+          now,
+          Number.isSafeInteger(cap) && cap > 0
+            ? Math.max(0, cap - Number(row.amount_spent))
+            : null,
+        );
+        return {
+          ...row,
+          ...(averageSpend ? { averageSpend } : {}),
+          ...(trend.length ? { trend } : {}),
+        };
       });
       snapshot = {
         ...snapshot,

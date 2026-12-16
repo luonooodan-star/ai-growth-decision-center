@@ -1,3 +1,4 @@
+import { topUp } from '@shared/desk';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { riskMatches, type Risk } from '@shared/balance-risk';
@@ -58,10 +59,67 @@ export function useWarnings<T>(items: T[], get: (row: T) => Risk) {
   return { rows, controls, risks, reset: () => setMode('') };
 }
 export function RiskCells({ risk, account }: { risk: Risk; account?: string }) {
+  const [target, setTarget] = useState(3);
+  const amount =
+    risk.days === null ? null : topUp(target, risk.left, risk.average);
+  const [period, setPeriod] = useState(30);
+  const points = (risk.trend || []).filter(
+    (p) => Date.parse(p.date) > Date.now() + 28800000 - period * 86400000,
+  );
+  const high = Math.max(1, ...points.map((p) => p.value));
   return (
     <>
       <td className="whitespace-nowrap border-b p-3 tabular-nums">
         {risk.days !== null ? risk.average?.toFixed(2) : '—'}
+        {(amount !== null || !!risk.trend?.length) && (
+          <details className="mt-1 text-xs text-slate-500">
+            <summary className="cursor-pointer text-blue-700">
+              {amount !== null
+                ? '建议补额度 ' + amount.toFixed(2) + ' ' + risk.currency
+                : '余额趋势'}
+            </summary>
+            {amount !== null && (
+              <label>
+                保障{' '}
+                <select
+                  value={target}
+                  onChange={(e) => setTarget(Number(e.target.value))}
+                >
+                  {[3, 5, 7].map((d) => (
+                    <option key={d}>{d}</option>
+                  ))}
+                </select>{' '}
+                天 · 按日均估算
+              </label>
+            )}
+            <p>
+              <select
+                aria-label="余额趋势时长"
+                value={period}
+                onChange={(e) => setPeriod(Number(e.target.value))}
+              >
+                <option value={7}>近 7 天</option>
+                <option value={30}>近 30 天</option>
+              </select>{' '}
+              · 每日最后一次成功记录
+            </p>
+            <div className="max-h-44 overflow-auto">
+              {points
+                .slice()
+                .reverse()
+                .map((p) => (
+                  <div key={p.date} className="flex items-center gap-2">
+                    {p.date.slice(5)}
+                    <span
+                      className="inline-block h-2 rounded bg-blue-400"
+                      style={{ width: Math.max(1, (p.value / high) * 80) }}
+                    />
+                    {p.value.toFixed(2)}
+                  </div>
+                ))}
+            </div>
+          </details>
+        )}
       </td>
       <td className="whitespace-nowrap border-b p-3">
         <span

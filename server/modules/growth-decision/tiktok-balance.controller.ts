@@ -1,6 +1,8 @@
+import { trackBalance, type BalancePoint } from '@shared/desk';
 import { recordSpend, type SpendHistory } from '@shared/balance-risk';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
 import {
+  Header,
   Logger,
   Controller,
   Get,
@@ -35,6 +37,7 @@ const accountAssignees = new Map<string, string>([
 ]);
 
 type Balance = {
+  trend?: BalancePoint[];
   averageSpend?: number;
   webBudget?: WebBudget;
   webBudgetError?: string;
@@ -348,6 +351,7 @@ export class TikTokBalanceController {
       state.attemptedAt = new Date().toISOString();
       state.error = '本轮抓取未完成，可手动刷新';
       await save();
+      const trends = new Map(state.rows.map((r) => [r.id, r]));
       const previous = new Map(
         state.rows.map((row) => [row.id, row.webBudget]),
       );
@@ -394,6 +398,24 @@ export class TikTokBalanceController {
           const prior = state.history?.[row.id];
           if (prior) history[row.id] = prior;
           const b = row.webBudget;
+          const last = trends.get(row.id);
+          const raw =
+            b?.remaining ??
+            row.remaining ??
+            (!row.detailBalance ? row.balance : null);
+          const same =
+            last &&
+            (last.webBudget?.currency || last.currency) ===
+              (b?.currency || row.currency) &&
+            last.webBudget?.period === b?.period;
+          const trend = trackBalance(
+            same ? last.trend : undefined,
+            Date.now(),
+            !row.webBudgetError && raw?.trim()
+              ? Number(raw.replace(/,/g, ''))
+              : null,
+          );
+          if (trend.length) row.trend = trend;
           if (
             !b ||
             row.webBudgetError ||
@@ -469,6 +491,12 @@ export class TikTokBalanceController {
         },
       };
     }
+  }
+  @Get('balances/snapshot')
+  @Header('Cache-Control', 'private, no-store')
+  snapshot() {
+    if (!centerIdentity.getStore()) throw new UnauthorizedException();
+    return this.update(false, true);
   }
   @Get('balances') balances() {
     if (!centerIdentity.getStore()) throw new UnauthorizedException();

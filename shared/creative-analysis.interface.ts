@@ -4,6 +4,7 @@ export interface CreativeAnalysisQuery {
   end: string;
   platform: FunnelPlatform | 'all';
   refresh?: boolean;
+  retryFailed?: boolean;
   behaviorDetail?: boolean;
   hourly?: boolean;
   behaviorEvent?: string;

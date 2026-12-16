@@ -1,3 +1,4 @@
+import { queryHealth } from './doris-query-gate';
 import {
   ConflictException,
   Injectable,
@@ -2431,7 +2432,10 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       argumentsValue,
     ]);
     const existing = this.metricPending.get(key);
-    if (existing) return existing;
+    if (existing) {
+      queryHealth.merged++;
+      return existing;
+    }
     if (this.metricPending.size >= 128)
       throw new Error('Doris 在途查询达到上限，请稍后重试');
     const task = this.readMetricWithRecovery(argumentsValue).finally(() => {

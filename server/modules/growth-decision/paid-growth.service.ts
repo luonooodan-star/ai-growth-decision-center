@@ -1,3 +1,4 @@
+import { queryHealth } from './doris-query-gate';
 import {
   snapshotTime,
   shanghaiDate,
@@ -9,7 +10,8 @@ import { setImmediate as yieldToIO } from 'node:timers/promises';
 import { reportCutoff } from './report-freshness';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { LocalDatabaseService } from '@server/database/local-database.service';
-import { BI_DIMENSIONS } from '@shared/paid-growth';
+import type { Baseline } from '@shared/desk';
+import { BI_DIMENSIONS, biRows } from '@shared/paid-growth';
 import {
   campaignMediaById,
   classifiedMediaPart,
@@ -123,6 +125,30 @@ export class PaidGrowthService {
     private readonly growth: GrowthDecisionService,
   ) {}
 
+  // Two rotating Shanghai dates per 10-minute slot. Never compare a different calendar day.
+  private deskSlot(at: number) {
+    return personalScopeKey() + ':desk:v1:' + (pointBucket(at) % 288);
+  }
+  deskBaseline(day: BiDay): Baseline[] | undefined {
+    const at = snapshotTime(day);
+    if (
+      at === null ||
+      day.date !== shanghaiDate(Date.now()) ||
+      day.revenue.state !== 'cached' ||
+      pointBucket(Date.parse(day.revenue.updatedAt || '')) !== pointBucket(at)
+    )
+      return;
+    const prior = at - 86400000;
+    try {
+      const old = JSON.parse(
+        this.database.getBiCache(this.deskSlot(prior)) || 'null',
+      );
+      if (old && pointBucket(Date.parse(old.updatedAt)) === pointBucket(prior))
+        return old.rows;
+    } catch {
+      /* A missing baseline never blocks the report. */
+    }
+  }
   private pointKey(q: BiQuery, at: number) {
     return (
       personalScopeKey() +
@@ -153,7 +179,11 @@ export class PaidGrowthService {
     }
   }
 
-  async day(q: BiQuery, progress?: (message: string) => void): Promise<BiDay> {
+  async day(
+    q: BiQuery,
+    progress?: (message: string) => void,
+    cacheOnly = false,
+  ): Promise<BiDay> {
     validateBiQuery(q);
     const username = centerIdentity.getStore();
     const designer = username
@@ -203,7 +233,7 @@ export class PaidGrowthService {
         q.refresh === '1' && !reuse,
         reuse ? Infinity : new Date(reportCutoff(q.date)),
         compact ? OPTIMIZER_TOTALS_CACHE : '',
-        false,
+        cacheOnly,
         source,
       );
       if (compact && result.state === 'missing') {
@@ -293,11 +323,41 @@ export class PaidGrowthService {
     };
     const at = snapshotTime(result);
     if (
+      !cacheOnly &&
       at !== null &&
       q.date === shanghaiDate(Date.now()) &&
       ['fresh', 'cached'].includes(daily.state)
     ) {
       try {
+        if (
+          !q.appId &&
+          !q.media &&
+          levels.length === 3 &&
+          levels.includes('products') &&
+          levels.includes('channels') &&
+          levels.includes('optimizers') &&
+          ['fresh', 'cached'].includes(revenue.state) &&
+          pointBucket(Date.parse(revenue.updatedAt || '')) === pointBucket(at)
+        ) {
+          const key = this.deskSlot(at);
+          const existing = this.database.getBiCache(key);
+          if (!existing || JSON.parse(existing).updatedAt !== daily.updatedAt) {
+            const rows = biRows([
+              { ...result, levels: ['products', 'channels', 'optimizers'] },
+            ]).map(({ key, spend, installs, cpi, d0Roas }) => ({
+              key,
+              spend,
+              installs,
+              cpi,
+              d0Roas,
+            }));
+            if (rows.length <= 1000)
+              this.database.saveBiCache(
+                key,
+                JSON.stringify({ updatedAt: daily.updatedAt, rows }),
+              );
+          }
+        }
         const key = this.pointKey(q, at);
         const saved = this.database.getBiCache(key);
         if (saved && JSON.parse(saved).totals.revenue !== null) return result;
@@ -655,10 +715,16 @@ export class PaidGrowthService {
             }
           : { rows: [], state: 'missing', message: '暂无缓存，等待抓取' },
       );
-    if (!refresh && cache?.updatedAt && Date.parse(cache.updatedAt) >= cutoff)
+    if (!refresh && cache?.updatedAt && Date.parse(cache.updatedAt) >= cutoff) {
+      queryHealth.hits++;
       return Promise.resolve({ ...cache, state: 'cached' });
+    }
     const existing = this.pending.get(key);
-    if (existing) return existing;
+    if (existing) {
+      queryHealth.merged++;
+      return existing;
+    }
+    if (!refresh) queryHealth.misses++;
     const promise = (async (): Promise<BiPart> => {
       try {
         const rows = await completeBiQuery(source, args);

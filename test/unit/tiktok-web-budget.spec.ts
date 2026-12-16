@@ -2,6 +2,7 @@
 jest.mock('@nestjs/common', () => ({
   ...jest.requireActual('@nestjs/common'),
   Get: () => () => undefined,
+  Header: () => () => undefined,
   Post: () => () => undefined,
   Controller: () => () => undefined,
 }));
@@ -51,20 +52,18 @@ test('limits automatic web reads across service restarts, refreshes manually and
   };
   try {
     jest.spyOn(process, 'cwd').mockReturnValue(root);
-    jest
-      .spyOn(global, 'fetch')
-      .mockImplementation(async (input) =>
-        Response.json({
-          code: 0,
-          data: String(input).includes('bc/asset/get/')
-            ? { list: [{ asset_id: account }] }
-            : {
-                advertiser_account_list: [
-                  { advertiser_id: account, valid_account_balance: 0 },
-                ],
-              },
-        }),
-      );
+    jest.spyOn(global, 'fetch').mockImplementation(async (input) =>
+      Response.json({
+        code: 0,
+        data: String(input).includes('bc/asset/get/')
+          ? { list: [{ asset_id: account }] }
+          : {
+              advertiser_account_list: [
+                { advertiser_id: account, valid_account_balance: 0 },
+              ],
+            },
+      }),
+    );
     let now = Date.parse(budget.updatedAt);
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     const collect = jest
@@ -90,6 +89,9 @@ test('limits automatic web reads across service restarts, refreshes manually and
       await c.balances();
       expect(collect).toHaveBeenCalledTimes(2);
       now += 3600000;
+      const cached = await c.snapshot();
+      expect(cached.rows?.[0].webBudget).toEqual(budget);
+      expect(collect).toHaveBeenCalledTimes(2);
       await Promise.all([c.balances(), c.balances()]);
       expect(collect).toHaveBeenCalledTimes(3);
     });
