@@ -4,33 +4,40 @@ import {
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
-import axios from 'axios';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { randomUUID, createHmac } from 'node:crypto';
+import {
+  systemGraph,
+  systemCredential,
+  applyChange,
+  resolveAds,
+} from './meta-system';
+import {
+  readAdjustmentSnapshot,
+  resolveCampaignAccounts,
+  probeMetaAccountBilling,
+  readFacebookBalancePage,
+} from '@shared/meta-adjustment';
 import { centerIdentity } from '../../common/utils/center-identity';
-import { readCenterRole } from '../../common/utils/center-role';
 import { AdjustmentLocks } from '../../common/utils/adjustment-locks';
 import { LocalDatabaseService } from '@server/database/local-database.service';
-import { metaWorkspaceOrigin } from '@shared/meta-workspace';
-import { readMetaLocalBridge } from './meta-local-bridge';
 import {
   validateAdjustmentChange,
   sanitizeMetaFailure,
   validateAdjustmentTarget,
-  type FacebookBalanceRow,
   type MetaAdjustmentChange,
   type MetaAdjustmentJob,
   type MetaAdjustmentSnapshot,
   type MetaAdjustmentTarget,
 } from '@shared/meta-adjustment';
 
+// Bind each preview to this credential without persisting a reusable token fingerprint.
+function previewBinding(revision: string, id: string) {
+  return createHmac('sha256', revision).update(id).digest('hex');
+}
 @Injectable()
 export class MetaAdjustmentService {
   private readonly logger = new Logger(MetaAdjustmentService.name);
   private readonly executionLocks = new AdjustmentLocks();
-  private readonly identities = new Map<
-    string,
-    { ownerId: string; until: number }
-  >();
   constructor(private readonly db: LocalDatabaseService) {
     for (const job of db.listAdjustmentJobs())
       if (job.state === 'running') {
@@ -47,105 +54,20 @@ export class MetaAdjustmentService {
         db.saveAdjustmentJob(job);
       }
   }
-  private cookie(raw: string): string {
-    const session = raw
-      .split(';')
-      .map((s) => s.trim())
-      .find((s) => s.startsWith('meta_session='));
-    if (!session || session.length > 16384)
-      throw new UnauthorizedException(
-        '请在同主机 HTTPS 原广告工具登录 Meta，然后回到本页',
-      );
-    return session;
+  billingPage(after?: string, ownerId?: string, revision?: string) {
+    return systemGraph(
+      async (graph, id) => ({
+        ownerId: id,
+        ...(await readFacebookBalancePage(graph, after)),
+      }),
+      { ownerId, revision },
+    );
   }
-  private async relay<T>(cookie: string, body: object): Promise<T> {
-    const local = readMetaLocalBridge();
-    const username = centerIdentity.getStore();
-    if (local && !username)
-      throw new UnauthorizedException(
-        '需要个人登录身份，禁止使用共用 Meta 授权',
-      );
-    const origin =
-      local?.origin ||
-      metaWorkspaceOrigin(process.env.GROWTH_META_WORKSPACE_ORIGIN);
-    if (!origin)
-      throw new BadRequestException('未配置原广告服务地址，无法执行调整');
-    try {
-      const response = await axios.post<T>(
-        `${origin}/api/meta/growth-adjustments`,
-        body,
-        {
-          headers: local
-            ? {
-                Authorization: `Bearer ${local.secret}`,
-                'X-Growth-User': username!,
-                'Content-Type': 'application/json',
-              }
-            : { Cookie: this.cookie(cookie), Origin: origin },
-          proxy: false,
-          timeout: 45000,
-          maxRedirects: 0,
-          maxContentLength: 2 * 1024 * 1024,
-        },
-      );
-      if (local && response.headers?.['x-growth-identity-version'] !== '2')
-        throw new UnauthorizedException(
-          '本机桥尚未升级个人授权版本，请先更新并重启原工具；已阻止使用共用授权',
-        );
-      return response.data;
-    } catch (error) {
-      if (axios.isAxiosError(error)) {
-        if (error.response?.status === 401)
-          throw new UnauthorizedException(
-            local
-              ? '当前用户 Meta 授权缺失或失效，请点击「绑定我的 Meta」重新授权'
-              : 'Meta 登录已失效，请重新登录',
-          );
-        const data = error.response?.data;
-        const metaFailure = sanitizeMetaFailure(data?.metaFailure);
-        const uncertain = !error.response || data?.uncertain === true;
-        const message = metaFailure
-          ? metaFailure.message
-          : typeof data?.error === 'string'
-            ? data.error.slice(0, 250)
-            : error.response?.status === 404
-              ? '原广告服务尚未安装调整适配接口'
-              : '原广告服务连接或校验失败';
-        const diagnostic = metaFailure
-          ? `META_${metaFailure.category.toUpperCase()}`
-          : !error.response
-            ? ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '')
-              ? 'BRIDGE_TIMEOUT'
-              : 'BRIDGE_UNREACHABLE'
-            : error.response.status === 404
-              ? 'ADAPTER_MISSING'
-              : error.response.status >= 500
-                ? 'UPLOADER_ERROR'
-                : 'UPSTREAM_REJECTED';
-        throw new BadRequestException({
-          message,
-          uncertain,
-          diagnostic,
-          metaFailure,
-        });
-      }
-      throw error;
-    }
-  }
-  billingPage(after?: string, ownerId?: string) {
-    if (!readMetaLocalBridge())
-      throw new BadRequestException('尚未配置个人 Meta 桥接');
-    return this.relay<{
-      ownerId: string;
-      rows: FacebookBalanceRow[];
-      next?: string | null;
-    }>('', { action: 'account-balances', after, ownerId });
-  }
-  async authorizationStatus(cookie: string) {
+  async authorizationStatus() {
     if (!centerIdentity.getStore())
-      throw new UnauthorizedException('需要个人登录');
+      throw new UnauthorizedException('请登录决策中心');
     try {
-      const ownerId = await this.identity(cookie);
+      const ownerId = await this.identity();
       return {
         status: 'authorized',
         ownerId,
@@ -168,26 +90,18 @@ export class MetaAdjustmentService {
         metaFailure?.code === undefined
           ? ''
           : `（Meta #${metaFailure.code}${metaFailure.subcode === undefined ? '' : `/${metaFailure.subcode}`}）`;
-      this.logger.warn(`Meta 桥接状态检测未通过 · ${code}${metaCode}`);
+      this.logger.warn(`Meta 系统用户检测未通过 · ${code}${metaCode}`);
       const reasons: Record<string, string> = {
-        AUTH_REQUIRED:
-          '个人授权缺失、失效或适配器身份版本不兼容，请检查个人授权。',
-        BRIDGE_TIMEOUT:
-          '本机桥请求超过 45 秒未返回；可能堵在原工具或 Meta 上游，不等于授权失效。',
-        BRIDGE_UNREACHABLE:
-          '决策中心无法连接本机桥，请检查原广告工具进程及桥接端口。',
-        ADAPTER_MISSING:
-          '原广告工具没有返回调整适配接口，请更新适配器并重启原工具。',
-        UPLOADER_ERROR:
-          '原广告工具返回服务错误，需检查原工具日志；不要重复提交广告修改。',
-        UPSTREAM_REJECTED:
-          '请求已收到原工具回复，但身份校验被拒绝；需检查 Meta 登录、权限或上游错误。',
+        AUTH_REQUIRED: '需要登录决策中心',
+        TOKEN_REQUIRED: '请管理员在公司 Mac 配置 Meta 系统用户 Token',
+        META_TIMEOUT: 'Meta API 在 45 秒内未响应，请稍后重试。',
         CHECK_FAILED:
           '连接检查未完成，需检查服务配置及日志；当前不能确认授权状态。',
       };
       return {
         status:
           error instanceof UnauthorizedException ||
+          code === 'TOKEN_REQUIRED' ||
           metaFailure?.category === 'authentication'
             ? 'unauthorized'
             : 'unavailable',
@@ -200,133 +114,79 @@ export class MetaAdjustmentService {
       };
     }
   }
-  async workspaceLink(cookie: string, centerOrigin: string) {
-    const username = centerIdentity.getStore();
-    const sid = cookie.split(';').map(s => s.trim()).find(s => /^center_session=[a-f0-9]{64}$/.test(s))?.slice('center_session='.length);
-    const local = readMetaLocalBridge();
-    const origin = metaWorkspaceOrigin(local?.workspaceOrigin);
-    if (!username || !sid || !local || !origin ||
-        await readCenterRole(username) !== 'operator')
-      throw new UnauthorizedException('请使用个人投放账号登录并配置本机桥');
-    if (new URL(origin).hostname !== new URL(centerOrigin).hostname)
-      throw new BadRequestException('两个 HTTPS 入口必须使用同一主机名');
-    const payload = Buffer.from(JSON.stringify({
-      purpose: 'workspace', username, id: randomUUID(), until: Date.now()+60000,
-      binding: createHmac('sha256', local.secret).update('device:'+sid).digest('hex'),
-    })).toString('base64url');
-    const signature = createHmac('sha256',local.secret).update(payload).digest('hex');
-    return { url: origin+'/growth-workspace?ticket='+payload+'.'+signature };
+  billingProbe() {
+    return systemGraph(probeMetaAccountBilling);
   }
-  authorizationLink() {
-    const username = centerIdentity.getStore();
-    const local = readMetaLocalBridge();
-    if (!username || !local?.workspaceOrigin)
-      throw new UnauthorizedException('需要个人登录及本机桥配置');
-    const origin = metaWorkspaceOrigin(local.workspaceOrigin);
-    if (!origin) throw new BadRequestException('原工具地址配置无效');
-    const payload = Buffer.from(
-      JSON.stringify({
-        username,
-        until: Date.now() + 5 * 60000,
-        id: randomUUID(),
-      }),
-    ).toString('base64url');
-    const signature = createHmac('sha256', local.secret)
-      .update(payload)
-      .digest('hex');
-    return {
-      url: `${origin}/growth-center-link?ticket=${payload}.${signature}`,
-    };
-  }
-  billingProbe(cookie: string) {
-    return this.relay(cookie, { action: 'account-billing-probe' });
-  }
-  async accountNames(cookie: string, ids: string[]) {
+  async accountNames(ids: string[]) {
     if (
       !Array.isArray(ids) ||
       ids.length > 10 ||
       ids.some((id) => typeof id !== 'string' || !/^\d{1,40}$/.test(id))
     )
       throw new BadRequestException('广告账户 ID 无效');
-    return this.relay<{ accounts: { id: string; name: string }[] }>(cookie, {
-      action: 'account-names',
-      accountIds: [...new Set(ids)],
-    });
+    return systemGraph(
+      async (graph) => {
+        const accounts: { id: string; name: string }[] = [];
+        await Promise.all(
+          [...new Set(ids)].map(async (id) => {
+            try {
+              const r = await graph('act_' + id, { fields: 'account_id,name' });
+              if (String(r.account_id) === id && typeof r.name === 'string')
+                accounts.push({ id, name: r.name });
+            } catch {
+              /* inaccessible accounts retain their numeric ID */
+            }
+          }),
+        );
+        return { accounts };
+      },
+      { display: true },
+    );
   }
   async campaignAccounts(ids: string[]) {
-    if (!centerIdentity.getStore() || !readMetaLocalBridge())
-      throw new UnauthorizedException('请先连接当前用户的个人 Meta 桥接授权');
+    if (!centerIdentity.getStore())
+      throw new UnauthorizedException('请登录决策中心');
     if (
       !Array.isArray(ids) ||
       ids.length > 10 ||
       ids.some((id) => typeof id !== 'string' || !/^\d{1,40}$/.test(id))
     )
       throw new BadRequestException('广告系列 ID 无效');
-    return this.relay<{
-      ownerId: string;
-      campaigns: Array<{ campaignId: string; accountId: string }>;
-      unavailable: string[];
-    }>('', {
-      action: 'campaign-accounts',
-      campaignIds: [...new Set(ids)],
-    });
+    return systemGraph(
+      async (graph, ownerId) => ({
+        ownerId,
+        ...(await resolveCampaignAccounts([...new Set(ids)], graph)),
+      }),
+      { display: true },
+    );
   }
-  async identity(cookie: string): Promise<string> {
-    if (readMetaLocalBridge()) {
-      // Shared local authorization can be rebound/revoked: never cache its identity.
-      const result = await this.relay<{ ownerId: string }>(cookie, {
-        action: 'identity',
-      });
-      if (!result.ownerId)
-        throw new UnauthorizedException('无法识别本机授权的 Meta 用户');
-      return result.ownerId;
-    }
-    const key = createHash('sha256').update(this.cookie(cookie)).digest('hex');
-    const cached = this.identities.get(key);
-    if (cached && cached.until > Date.now()) return cached.ownerId;
-    const result = await this.relay<{ ownerId: string }>(cookie, {
-      action: 'identity',
-    });
-    if (!result.ownerId) throw new UnauthorizedException('无法识别 Meta 用户');
-    for (const [k, v] of this.identities)
-      if (v.until <= Date.now()) this.identities.delete(k);
-    this.identities.set(key, {
-      ownerId: result.ownerId,
-      until: Date.now() + 60000,
-    });
-    return result.ownerId;
+  async identity(): Promise<string> {
+    if (!centerIdentity.getStore())
+      throw new UnauthorizedException('请登录决策中心');
+    return systemGraph(async (_, owner) => owner);
   }
   async inspect(
-    cookie: string,
     target: MetaAdjustmentTarget,
     creative = false,
   ): Promise<MetaAdjustmentSnapshot[]> {
     validateAdjustmentTarget(target);
-    if (creative)
-      return (
-        await this.relay<{ snapshots: MetaAdjustmentSnapshot[] }>(cookie, {
-          action: 'resolve-ad',
-          target,
-        })
-      ).snapshots;
-    return [
-      (
-        await this.relay<{ snapshot: MetaAdjustmentSnapshot }>(cookie, {
-          action: 'read',
-          target,
-        })
-      ).snapshot,
-    ];
+    return systemGraph(
+      async (graph) =>
+        creative
+          ? resolveAds(target, graph)
+          : [await readAdjustmentSnapshot(target, graph)],
+      { display: true },
+    );
   }
-  async preview(
-    cookie: string,
-    changes: MetaAdjustmentChange[],
-  ): Promise<MetaAdjustmentJob> {
+  async preview(changes: MetaAdjustmentChange[]): Promise<MetaAdjustmentJob> {
     if (!Array.isArray(changes) || !changes.length || changes.length > 100)
       throw new BadRequestException('每批需包含 1 至 100 项修改');
-    const ownerId = await this.identity(cookie);
+    const ownerId = await this.identity();
+    const revision = systemCredential().revision;
+    const id = randomUUID();
     const job: MetaAdjustmentJob = {
-      id: randomUUID(),
+      id,
+      credentialBinding: previewBinding(revision, id),
       ownerId,
       centerUsername: centerIdentity.getStore(),
       createdAt: new Date().toISOString(),
@@ -345,13 +205,10 @@ export class MetaAdjustmentService {
     for (let offset = 0; offset < changes.length; offset += 4) {
       const items = await Promise.all(
         changes.slice(offset, offset + 4).map(async (change) => {
-          const before = (
-            await this.relay<{ snapshot: MetaAdjustmentSnapshot }>(cookie, {
-              action: 'read',
-              target: change.before,
-              ownerId,
-            })
-          ).snapshot;
+          const before = await systemGraph(
+            (graph) => readAdjustmentSnapshot(change.before, graph),
+            { ownerId, revision },
+          );
           const item = {
             before,
             ...(change.status ? { status: change.status } : {}),
@@ -368,12 +225,14 @@ export class MetaAdjustmentService {
       );
       job.items.push(...items);
     }
+    if (systemCredential().revision !== revision)
+      throw new BadRequestException('Token 已变更，请重新预检');
     job.createdAt = new Date().toISOString();
     this.db.saveAdjustmentJob(job);
     return job;
   }
-  async list(cookie: string): Promise<MetaAdjustmentJob[]> {
-    const owner = await this.identity(cookie);
+  async list(): Promise<MetaAdjustmentJob[]> {
+    const owner = await this.identity();
     return this.db
       .listAdjustmentJobs()
       .filter(
@@ -382,8 +241,9 @@ export class MetaAdjustmentService {
       )
       .slice(0, 100);
   }
-  async submit(cookie: string, id: string): Promise<MetaAdjustmentJob> {
-    const owner = await this.identity(cookie);
+  async submit(id: string): Promise<MetaAdjustmentJob> {
+    const owner = await this.identity();
+    const revision = systemCredential().revision;
     const all = this.db.listAdjustmentJobs();
     const job = all.find(
       (j) =>
@@ -393,6 +253,8 @@ export class MetaAdjustmentService {
     );
     if (!job) throw new BadRequestException('找不到当前用户的预检任务');
     if (job.state !== 'preview') return job; // Idempotent: never replay a submitted job.
+    if (job.credentialBinding !== previewBinding(revision, job.id))
+      throw new BadRequestException('系统用户凭据已更换，请重新预检');
     if (Date.now() - Date.parse(job.createdAt) > 10 * 60000)
       throw new BadRequestException('确认清单已过期，请重新预检');
     if (all.some((j) => j.state === 'running'))
@@ -416,7 +278,7 @@ export class MetaAdjustmentService {
       release();
       throw error;
     }
-    void this.run(cookie, job)
+    void this.run(revision, job)
       .then(release)
       .catch(() => {
         // Persistence failure: do not continue any remaining mutation. Restart recovery marks inflight rows uncertain.
@@ -426,7 +288,7 @@ export class MetaAdjustmentService {
       });
     return job;
   }
-  private async run(cookie: string, job: MetaAdjustmentJob): Promise<void> {
+  private async run(revision: string, job: MetaAdjustmentJob): Promise<void> {
     for (const item of job.items) {
       item.state = 'running';
       item.startedAt = new Date().toISOString();
@@ -480,11 +342,11 @@ export class MetaAdjustmentService {
       };
       this.db.saveAdjustmentJob(job);
       try {
-        const result = await this.relay<{ after: MetaAdjustmentSnapshot }>(
-          cookie,
-          { action: 'apply', change: item, ownerId: job.ownerId },
-        );
-        item.after = result.after;
+        item.after = await systemGraph((graph) => applyChange(item, graph), {
+          apply: true,
+          ownerId: job.ownerId,
+          revision,
+        });
         item.state = 'succeeded';
       } catch (error) {
         const response =

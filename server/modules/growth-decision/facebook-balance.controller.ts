@@ -1,7 +1,7 @@
 import { trackBalance, type BalancePoint } from '@shared/desk';
 import { recordSpend, type SpendHistory } from '@shared/balance-risk';
 import { scheduledBalanceMinute } from '@shared/balance-schedule';
-import { facebookBalanceSource } from '@shared/facebook-balances';
+import { systemCredential } from './meta-system';
 import {
   Controller,
   Get,
@@ -16,20 +16,19 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FacebookBalanceRow } from '@shared/meta-adjustment';
 import { centerIdentity } from '../../common/utils/center-identity';
-import { readCenterRole } from '../../common/utils/center-role';
+
 import { MetaAdjustmentService } from './meta-adjustment.service';
 
 type Snapshot = {
   history?: SpendHistory;
   slot: number;
-  binding: number;
+  binding: string;
   rows: (FacebookBalanceRow & {
     trend?: BalancePoint[];
     averageSpend?: number;
@@ -38,24 +37,6 @@ type Snapshot = {
   error?: string;
 };
 const folder = () => join(process.cwd(), 'runtime/facebook-balances');
-function bindings() {
-  const file = join(process.cwd(), 'runtime/meta-local-bridge.json.users');
-  const active = new Map<string, number>();
-  if (!existsSync(file)) return active;
-  if (statSync(file).mode & 0o077)
-    throw new Error('个人授权文件权限必须为 0600');
-  const sessions: Record<string, { until: number }> = JSON.parse(
-    readFileSync(file, 'utf8'),
-  ).sessions;
-  for (const [user, session] of Object.entries(sessions))
-    if (
-      /^[a-zA-Z0-9_-]{1,40}$/.test(user) &&
-      Number.isSafeInteger(session.until) &&
-      session.until > Date.now()
-    )
-      active.set(user, session.until);
-  return active;
-}
 function save(file: string, data: Snapshot) {
   mkdirSync(folder(), { recursive: true, mode: 0o700 });
   const tmp = file + '.' + randomUUID();
@@ -75,21 +56,11 @@ export class FacebookBalanceController {
       if (slot === null || this.scanning) return;
       this.scanning = true;
       try {
-        for (const user of bindings().keys()) {
-          if (facebookBalanceSource(user) !== user) continue;
-          try {
-            if ((await readCenterRole(user)) === 'operator')
-              await centerIdentity.run(user, () => this.report(false, slot));
-          } catch {
-            Logger.warn(
-              '个人 FB 余额后台检查未完成',
-              'FacebookBalanceController',
-            );
-          }
-        }
+        if (existsSync(join(process.cwd(), 'runtime/meta-system-token')))
+          await this.report(false, slot);
       } catch {
-        Logger.error(
-          'FB 余额后台检查无法读取个人授权',
+        Logger.warn(
+          '系统用户 FB 余额刷新未完成，请检查 Token 和网络',
           'FacebookBalanceController',
         );
       } finally {
@@ -121,93 +92,52 @@ export class FacebookBalanceController {
   }
 
   private async viewerReport(force: boolean, cacheOnly = false) {
-    const { history, ...report } = await this.authorizedReport(
+    if (!centerIdentity.getStore())
+      throw new UnauthorizedException('请登录决策中心');
+    const { rows, updatedAt, error } = await this.report(
       force,
+      cacheOnly ? null : scheduledBalanceMinute(),
       cacheOnly,
     );
-    return report;
+    return { rows, updatedAt, error };
   }
-  private async authorizedReport(force: boolean, cacheOnly = false) {
-    const viewer = centerIdentity.getStore();
-    if (!viewer) throw new UnauthorizedException('请登录决策中心');
-    const source = facebookBalanceSource(viewer);
-    if (source === viewer)
-      return this.report(
-        force,
-        cacheOnly ? null : scheduledBalanceMinute(),
-        cacheOnly,
-      );
-    if ((await readCenterRole(source).catch(() => null)) !== 'operator')
-      throw new BadRequestException('growth 当前无法提供共享 FB 余额');
-    try {
-      return await centerIdentity.run(source, () =>
-        this.report(
-          force,
-          cacheOnly ? null : scheduledBalanceMinute(),
-          cacheOnly,
-        ),
-      );
-    } catch (error) {
-      if (error instanceof UnauthorizedException)
-        throw new BadRequestException(
-          'growth 的 Meta 授权已过期或发生变化，请由 growth 检查授权后刷新余额',
-        );
-      throw error;
-    }
-  }
-
   private async report(
     force: boolean,
     slot = scheduledBalanceMinute(),
     cacheOnly = false,
   ) {
-    const user = centerIdentity.getStore();
-    if (!user) throw new UnauthorizedException('请登录决策中心');
-    const binding = bindings().get(user);
-    if (!binding)
-      throw new UnauthorizedException('请在「授权与连接」绑定我的 Meta');
-    const file = join(folder(), user + '.json');
-    const current = this.pending.get(user);
-    if (current && !cacheOnly) {
-      const result = await current;
-      if (result.binding !== binding || bindings().get(user) !== binding)
-        throw new UnauthorizedException('个人 Meta 授权已变化，请刷新');
-      return result;
-    }
+    const { revision: binding } = systemCredential();
+    const file = join(folder(), 'system.json');
+    const current = this.pending.get(binding);
+    if (current && !cacheOnly) return current;
     let snapshot: Snapshot = { slot: -1, binding, rows: [] };
     if (existsSync(file)) {
       const prior: Snapshot = JSON.parse(readFileSync(file, 'utf8'));
       if (prior.binding === binding) snapshot = prior;
-      else if (prior.slot === slot) {
-        if (slot !== null) snapshot.slot = slot;
-        snapshot.error = '个人 Meta 授权已更新，请手动刷新或等待下次自动抓取';
+      else if (slot !== null && prior.slot === slot) {
+        snapshot.slot = slot;
+        snapshot.error = '系统用户 Token 已更新，请手动刷新余额';
       }
     }
     if (!force && (slot === null || snapshot.slot === slot)) return snapshot;
     if (slot !== null) snapshot.slot = slot;
     save(file, { ...snapshot, error: '刷新尚未完成，可手动重试' });
-    const task = this.collect(user, binding, file, snapshot).finally(() =>
-      this.pending.delete(user),
+    const task = this.collect(binding, file, snapshot).finally(() =>
+      this.pending.delete(binding),
     );
-    this.pending.set(user, task);
+    this.pending.set(binding, task);
     return task;
   }
-
-  private async collect(
-    user: string,
-    binding: number,
-    file: string,
-    snapshot: Snapshot,
-  ) {
+  private async collect(binding: string, file: string, snapshot: Snapshot) {
     const accounts = new Map<string, FacebookBalanceRow>();
     const cursors = new Set<string>();
     let ownerId: string | undefined;
     let after: string | undefined;
     try {
       do {
-        const page = await this.meta.billingPage(after, ownerId);
+        const page = await this.meta.billingPage(after, ownerId, binding);
         if (!page.ownerId || (ownerId && ownerId !== page.ownerId))
-          throw new Error('个人 Meta 身份已变化');
+          throw new Error('Meta 系统用户已变化');
         ownerId = page.ownerId;
         for (const row of page.rows) accounts.set(row.id, row);
         after = page.next || undefined;
@@ -263,8 +193,8 @@ export class FacebookBalanceController {
         error: e instanceof Error ? e.message : '读取 FB 账户失败',
       };
     }
-    if (bindings().get(user) !== binding)
-      throw new UnauthorizedException('个人 Meta 授权已变化，请刷新');
+    if (systemCredential().revision !== binding)
+      throw new BadRequestException('Meta 系统用户已变更，请重新刷新');
     save(file, snapshot);
     return snapshot;
   }

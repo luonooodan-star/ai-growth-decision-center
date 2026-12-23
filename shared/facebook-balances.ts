@@ -1,7 +1,3 @@
-export function facebookBalanceSource(username: string) {
-  return username === 'jsa' || username === 'fjx' ? 'growth' : username;
-}
-
 // Account names include a product token followed by its platform, e.g. XX-Mellow-andr-01.
 export function facebookBalanceProduct(name: string) {
   const match =

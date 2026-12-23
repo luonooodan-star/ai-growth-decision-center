@@ -20,7 +20,7 @@ zsh scripts/company-mac/update.sh
 
 ## 数据与权限不变
 
-服务 cwd 始终为原仓库。SQLite、个人 Doris 凭据、Meta 桥凭据和配置仍使用原 `runtime`，不复制到发布目录。原 Keychain 读取和监听端口保持不变。健康检查只访问本机 HTTP 8081，不查询 Doris/Meta、不执行广告操作。首次部署没有发布指针时沿用根目录 dist。
+服务 cwd 始终为原仓库。SQLite、个人 Doris 凭据、Meta 系统用户 Token和配置仍使用原 `runtime`，不复制到发布目录。原 Keychain 读取和监听端口保持不变。健康检查只访问本机 HTTP 8081，不查询 Doris/Meta、不执行广告操作。首次部署没有发布指针时沿用根目录 dist。
 
 上一版本指针备份在 `runtime/previous-release.json`。自动回退只切换代码，不回滚数据库；未来涉及不兼容数据库迁移时仍需单独制定回退方案。异常强杀更新进程可能留下空 `runtime/deploy.lock`；确认没有部署任务后再手动移除这个空目录，不删除 runtime。
 

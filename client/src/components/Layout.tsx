@@ -96,7 +96,7 @@ const Layout = () => {
     inFlight.current = controller;
     lastCheck.current = Date.now();
     setChecking(true);
-    let stage: 'center' | 'bridge' = 'center';
+    let stage: 'center' | 'meta' = 'center';
     try {
       const { data } = await axios.get('/api/center/me', {
         timeout: 10000,
@@ -136,7 +136,7 @@ const Layout = () => {
         }));
         return;
       }
-      stage = 'bridge';
+      stage = 'meta';
       const result = await axios.get(
         '/api/growth-decision/adjustments/authorization-status',
         { timeout: 50000, signal },
@@ -145,9 +145,6 @@ const Layout = () => {
       setRetryable(
         result.data.status === 'unavailable' &&
           [
-            'BRIDGE_TIMEOUT',
-            'BRIDGE_UNREACHABLE',
-            'UPLOADER_ERROR',
             'META_RATE_LIMIT',
             'META_TIMEOUT',
             'META_NETWORK',
@@ -174,7 +171,7 @@ const Layout = () => {
       const reason =
         stage === 'center'
           ? '决策中心身份检查未完成'
-          : 'Meta 桥接状态请求未完成';
+          : 'Meta 系统用户状态请求未完成';
       setConnection((old) => ({
         ...old,
         meta: 'unavailable',
@@ -183,7 +180,7 @@ const Layout = () => {
         diagnostic:
           stage === 'center'
             ? 'CENTER_REQUEST_FAILED'
-            : 'BRIDGE_STATUS_REQUEST_FAILED',
+            : 'META_STATUS_REQUEST_FAILED',
         reason:
           reason + (transient ? '，连接恢复后会自动复检。' : '，请重新检测。'),
       }));

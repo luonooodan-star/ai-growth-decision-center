@@ -9,11 +9,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import type { FacebookBalanceRow } from '@shared/meta-adjustment';
 import { Button } from '@/components/ui/button';
-import {
-  facebookBalanceProduct,
-  facebookBalanceSource,
-} from '@shared/facebook-balances';
-import { useAuthorization } from '@/components/AuthorizationContext';
+import { facebookBalanceProduct } from '@shared/facebook-balances';
+
 import TikTokBalancePage from './TikTokBalancePage';
 
 export type Report = {
@@ -75,8 +72,7 @@ function FacebookBalances() {
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const { username } = useAuthorization();
-  const shared = facebookBalanceSource(username) !== username;
+
   const [product, setProduct] = useState('');
   const [keyword, setKeyword] = useState('');
   const pending = useRef<AbortController | null>(null);
@@ -100,7 +96,7 @@ function FacebookBalances() {
       if (!request.signal.aborted) {
         if (
           axios.isAxiosError(e) &&
-          [401, 403, 409].includes(e.response?.status ?? 0)
+          [400, 401, 403, 409].includes(e.response?.status ?? 0)
         )
           setReport(undefined);
         setError(
@@ -134,7 +130,7 @@ function FacebookBalances() {
     '读取账户余额',
     error,
     () => pending.current?.abort(),
-    () => void load(),
+    () => void load(true),
   );
   const location = useLocation();
   const query = keyword.trim().toLowerCase();
@@ -194,8 +190,8 @@ function FacebookBalances() {
         <div>
           <h1 className="text-2xl font-semibold">Facebook 账户余额</h1>
           <p className="mt-2 text-sm text-slate-500">
-            {shared ? '余额由 growth 的 Meta 授权同步' : '使用我的 Meta 授权'}
-            ，每日北京时间 10:00 和 18:00 自动刷新。
+            Meta 系统用户 · 全部投放人员共用同一份余额，每日北京时间 10:00 和
+            18:00 自动刷新。
           </p>
         </div>
         <Button
@@ -210,15 +206,9 @@ function FacebookBalances() {
         <p role="alert" className="text-red-700">
           {error}
           {report?.updatedAt && ' · 下方显示上次读取的余额，请核对更新时间。'}
-          {!shared && (
-            <>
-              {' '}
-              ·{' '}
-              <Link className="underline" to="/authorization">
-                查看授权与连接
-              </Link>
-            </>
-          )}
+          <Link className="underline" to="/authorization">
+            查看系统用户连接
+          </Link>
         </p>
       )}
       <div className="flex flex-wrap items-end gap-3">
@@ -314,9 +304,7 @@ function FacebookBalances() {
         <p>
           {query || product || filtered.length
             ? '没有匹配的账户'
-            : shared
-              ? 'growth 的 Meta 授权未返回广告账户'
-              : '当前个人授权未返回广告账户'}
+            : '系统用户尚无余额记录，请手动刷新并检查 BM 资产分配'}
         </p>
       )}
       <p className="text-sm text-slate-500">

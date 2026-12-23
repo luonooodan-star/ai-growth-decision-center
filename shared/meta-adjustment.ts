@@ -7,15 +7,14 @@ export interface MetaAdjustmentTarget {
 }
 
 export const META_FAILURE_MESSAGES = {
-  authentication:
-    'Meta 登录凭据无效或已过期，请在原工具确认个人登录后重新授权。',
+  authentication: 'Meta 系统用户 Token 无效或已过期，请管理员在公司 Mac 更新。',
   permission: '当前 Meta 身份缺少所需权限，请检查应用权限和广告账户授权。',
   rate_limit: 'Meta 请求已被限流，请稍后重试；不需要反复重新授权。',
-  timeout: 'Meta 请求超时，请检查原工具到 Meta 的网络；不代表授权失效。',
-  network: '原工具无法完成 Meta 网络请求，请检查网络或代理。',
+  timeout: 'Meta 请求超时，请检查决策中心到 Meta 的网络；不代表授权失效。',
+  network: '决策中心无法完成 Meta 网络请求，请检查网络或代理。',
   upstream: 'Meta 返回服务错误，请稍后检测；不要重复提交广告修改。',
   validation: 'Meta 请求或对象校验失败，请检查对象及请求配置。',
-  unknown: '原工具校验失败，未返回可识别的 Meta 错误码，请检查服务日志。',
+  unknown: 'Meta 校验失败，未返回可识别的 Meta 错误码，请检查服务日志。',
 } as const;
 export interface MetaFailure {
   category: keyof typeof META_FAILURE_MESSAGES;
@@ -240,6 +239,7 @@ export interface MetaAdjustmentItem extends MetaAdjustmentChange {
   after?: MetaAdjustmentSnapshot;
 }
 export interface MetaAdjustmentJob {
+  credentialBinding?: string;
   id: string;
   ownerId: string;
   centerUsername?: string;
@@ -430,7 +430,7 @@ export async function probeMetaAccountBilling(graph: MetaGraphCall) {
   };
 }
 
-/** Runs in the original uploader process, using its existing session and Graph client. */
+/** Validate the live object hierarchy before displaying or applying a change. */
 export async function readAdjustmentSnapshot(
   target: MetaAdjustmentTarget,
   graph: MetaGraphCall,

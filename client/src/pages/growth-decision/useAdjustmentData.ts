@@ -66,7 +66,7 @@ export function useAdjustmentData(appId: string, media: string) {
               accounts: {
                 rows: [],
                 state: 'missing',
-                message: '等待本次个人 Meta 归属核验',
+                message: '等待本次Meta 系统用户归属核验',
               },
             }
           : day,

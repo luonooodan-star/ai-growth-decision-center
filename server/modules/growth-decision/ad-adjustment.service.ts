@@ -270,10 +270,10 @@ export class AdAdjustmentService {
       return {
         rows: [],
         state: 'missing',
-        message: '等待本次个人 Meta 归属核验',
+        message: '等待本次Meta 系统用户归属核验',
       };
     try {
-      if (!this.meta) throw new Error('个人 Meta 桥接服务不可用');
+      if (!this.meta) throw new Error('Meta 系统用户服务不可用');
       const offset = Number(q.accountOffset || 0);
       let session = q.accountSession;
       let ids: string[];
@@ -338,11 +338,11 @@ export class AdAdjustmentService {
             message:
               error instanceof Error
                 ? error.message
-                : '个人 Meta 账户归属核验失败',
+                : 'Meta 系统用户账户归属核验失败',
           };
         }
         if (!result.ownerId || !Array.isArray(result.campaigns))
-          throw new Error('请更新原工具适配器并重新授权');
+          throw new Error('请检查系统用户 Token 和 BM 账户分配');
         ownerId = result.ownerId;
         const valid = result.campaigns.filter(
           (c) => batch.includes(c.campaignId) && /^\d{1,40}$/.test(c.accountId),
@@ -363,15 +363,17 @@ export class AdAdjustmentService {
         updatedAt: new Date().toISOString(),
         message:
           batch.length > rows.length
-            ? `${batch.length - rows.length} 个系列无法通过当前个人 Meta 身份确认归属，其操作继续禁用；其他系列已核验。`
-            : '账户归属已通过当前用户个人 Meta 授权核验',
+            ? `${batch.length - rows.length} 个系列无法通过当前Meta 系统用户身份确认归属，其操作继续禁用；其他系列已核验。`
+            : '账户归属已通过Meta 系统用户核验',
       };
     } catch (error) {
       return {
         rows: [],
         state: 'missing',
         message:
-          error instanceof Error ? error.message : '个人 Meta 账户归属核验失败',
+          error instanceof Error
+            ? error.message
+            : 'Meta 系统用户账户归属核验失败',
       };
     }
   }

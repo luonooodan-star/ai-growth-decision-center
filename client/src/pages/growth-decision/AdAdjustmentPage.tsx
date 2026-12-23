@@ -472,7 +472,7 @@ export default function AdAdjustmentPage() {
       )}
       {checkingAccounts && (
         <p role="status" className="text-sm text-slate-500">
-          个人 Meta 账户分批核验中，已确认的系列可操作。
+          Meta 系统用户账户分批核验中，已确认的系列可操作。
         </p>
       )}
       {accountError && (

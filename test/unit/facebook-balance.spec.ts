@@ -50,28 +50,17 @@ test('keeps accessible accounts and distinguishes missing amounts from zero', as
   });
 });
 
-test('paginates by personal identity, persists half-day slots and allows manual refresh', async () => {
+test('paginates once across system token viewers, persists half-day slots and allows manual refresh', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fb-balances-'));
   try {
     jest.spyOn(process, 'cwd').mockReturnValue(root);
     let now = Date.parse('2026-11-23T02:00:00Z');
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     mkdirSync(join(root, 'runtime'));
-    const file = join(root, 'runtime/meta-local-bridge.json.users');
-    writeFileSync(
-      file,
-      JSON.stringify({
-        sessions: {
-          growth: { until: now + 7 * 86400000 },
-          fjx: { until: now - 1000 },
-          alice: { until: now + 7 * 86400000 },
-          bob: { until: now + 7 * 86400000 },
-        },
-      }),
-      { mode: 0o600 },
-    );
+    const file = join(root, 'runtime/meta-system-token');
+    writeFileSync(file, 'systemTokenExample123', { mode: 0o600 });
     const billingPage = jest.fn(async (after?: string, owner?: string) => {
-      const user = centerIdentity.getStore();
+      const user = 'system';
       expect(owner).toBe(after ? user : undefined);
       return {
         ownerId: user,
@@ -86,7 +75,7 @@ test('paginates by personal identity, persists half-day slots and allows manual 
     const controller = make();
     await centerIdentity.run('alice', async () => {
       const [first] = await Promise.all([controller.list(), controller.list()]);
-      expect(first.rows.map((r) => r.id)).toEqual(['alice1', 'alice2']);
+      expect(first.rows.map((r) => r.id)).toEqual(['system1', 'system2']);
       await make().list();
       expect(billingPage).toHaveBeenCalledTimes(2);
       await controller.refresh();
@@ -98,27 +87,19 @@ test('paginates by personal identity, persists half-day slots and allows manual 
       await controller.list();
       expect(billingPage).toHaveBeenCalledTimes(6);
     });
-    expect(
-      (await centerIdentity.run('bob', () => controller.list())).rows[0].id,
-    ).toBe('bob1');
-    billingPage.mockClear();
-    for (const viewer of ['fjx', 'jsa', 'growth']) {
-      const data = await centerIdentity.run(viewer, () => controller.list());
-      expect(data.rows.map((row) => row.id)).toEqual(['growth1', 'growth2']);
+    for (const viewer of ['bob', 'jsa', 'growth', 'fjx', 'lzx']) {
+      const report = await centerIdentity.run(viewer, () => controller.list());
+      expect(report.rows.map((r) => r.id)).toEqual(['system1', 'system2']);
+      expect(report).not.toHaveProperty('binding');
     }
-    expect(billingPage).toHaveBeenCalledTimes(2);
+    expect(billingPage).toHaveBeenCalledTimes(6);
     await centerIdentity.run('fjx', () => controller.refresh());
-    expect(billingPage).toHaveBeenCalledTimes(4);
-    await expect(
-      centerIdentity.run('someone', () => controller.list()),
-    ).rejects.toThrow('绑定');
-    writeFileSync(file, JSON.stringify({ sessions: {} }));
-    await expect(
-      centerIdentity.run('jsa', () => controller.list()),
-    ).rejects.toThrow('growth');
-    await expect(
-      centerIdentity.run('alice', () => controller.list()),
-    ).rejects.toThrow('绑定');
+    expect(billingPage).toHaveBeenCalledTimes(8);
+    writeFileSync(file, 'otherExampleToken12345');
+    expect(
+      (await centerIdentity.run('alice', () => controller.snapshot())).rows,
+    ).toEqual([]);
+    await expect(controller.list()).rejects.toThrow('登录');
   } finally {
     jest.restoreAllMocks();
     rmSync(root, { recursive: true, force: true });
