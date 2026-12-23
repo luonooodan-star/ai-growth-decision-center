@@ -39,6 +39,45 @@ function waitForRetry(ms: number, signal?: AbortSignal) {
   });
 }
 
+// getRandomValues also works on the company LAN over HTTP. The server binds
+// the nonce to the authenticated scope and exact query, including refresh.
+function openReport() {
+  if (!globalThis.crypto?.getRandomValues) return 'prepare';
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return (
+    'open:' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  );
+}
+
+// One lightweight probe only for an unusually slow first response. Never
+// make the query wait for the probe or overwrite the next poll's progress.
+function watchFirstResponse(
+  signal: AbortSignal | undefined,
+  show: (message: string) => void,
+) {
+  const abort = new AbortController();
+  const timer = setTimeout(async () => {
+    if (signal?.aborted || abort.signal.aborted) return;
+    show('等待报表响应，正在检查决策中心');
+    const reachable = await axios
+      .get('/health/live', { timeout: 3000, signal: abort.signal })
+      .then(
+        ({ data }) => data?.ok === true,
+        () => false,
+      );
+    if (!signal?.aborted && !abort.signal.aborted)
+      show(
+        reachable
+          ? '决策中心可达，仍在等待报表响应'
+          : '决策中心健康检查未收到正常响应，正在等待原请求',
+      );
+  }, 6000);
+  return () => {
+    clearTimeout(timer);
+    abort.abort();
+  };
+}
+
 async function readReport<T extends object>(
   request: AxiosRequestConfig & { signal?: AbortSignal },
   onProgress?: (message: string) => void,
@@ -46,7 +85,7 @@ async function readReport<T extends object>(
 ): Promise<T> {
   // Only restore the exact report within the same authenticated tab. Keep
   // tickets out of localStorage and never persist results, headers or credentials.
-  let ticket = 'prepare';
+  let ticket = openReport();
   const original = { params: request.params, data: request.data };
   let restored = false;
   const fingerprint = JSON.stringify(
@@ -100,6 +139,12 @@ async function readReport<T extends object>(
   let retryUntil = Date.now() + 75000;
   let retries = 0;
   while (true) {
+    if (retries && Date.now() >= retryUntil)
+      throw new ReportConnectionError('报表重连已超时，请重新查询。');
+    const stopWatch =
+      onProgress && !retries && ticket.startsWith('open:')
+        ? watchFirstResponse(request.signal, onProgress)
+        : undefined;
     try {
       const { data } = await axios.request<T | PendingReport>({
         ...request,
@@ -119,12 +164,14 @@ async function readReport<T extends object>(
         remember();
         return data;
       }
+      restored = false;
       ticket = data.pendingReportId;
       remember(ticket);
       retries = 0;
       retryUntil = Date.now() + 75000;
       onProgress?.(data.progress);
     } catch (error) {
+      stopWatch?.();
       if (request.signal?.aborted || axios.isCancel(error)) remember();
       if (
         request.signal?.aborted ||
@@ -137,7 +184,7 @@ async function readReport<T extends object>(
         // The server evicted this ticket. Resume using the caller's original cache policy.
         remember();
         restored = false;
-        ticket = 'prepare';
+        ticket = openReport();
         Object.assign(request, original);
         continue;
       }
@@ -158,14 +205,25 @@ async function readReport<T extends object>(
           : '网络连接中断';
       if (delay === undefined || Date.now() + delay >= retryUntil) {
         const stage =
-          ticket === 'prepare' ? '连接决策中心失败' : '读取报表结果失败';
+          ticket === 'prepare'
+            ? '连接决策中心失败'
+            : ticket.startsWith('open:')
+              ? '确认报表请求失败'
+              : '读取报表结果失败';
         throw new ReportConnectionError(
           `${stage}（${reason}）。请检查到决策中心的连接后重试。`,
         );
       }
       retries++;
-      onProgress?.(`${reason}，正在重连（${retries}/${delays.length}）`);
+      const action = ticket.startsWith('open:')
+        ? '正在确认查询是否已接收'
+        : ticket === 'prepare'
+          ? '正在连接决策中心'
+          : '正在接续原报表';
+      onProgress?.(`${reason}，${action}（${retries}/${delays.length}）`);
       await waitForRetry(delay, request.signal);
+    } finally {
+      stopWatch?.();
     }
   }
 }

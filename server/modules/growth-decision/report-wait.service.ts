@@ -26,6 +26,10 @@ const retentionMs = 90000;
 export class ReportWaitService {
   private readonly jobs = new Map<string, Work>();
 
+  // Keep small idempotency records even when a completed payload is evicted.
+  // A lost first response must never turn a forced read into two refreshes.
+  private readonly starts = new Map<string, string>();
+
   // Same endpoint and authentication on each read. Existing callers without the
   // header still receive the original response in one request.
   async read<T>(
@@ -40,12 +44,16 @@ export class ReportWaitService {
     const role = user ? await readCenterRole(user) : undefined;
     const key = JSON.stringify([user, role, personalScopeKey(), kind, query]);
     const preparing = ticket === 'prepare';
-    const starting = preparing || ticket === 'start';
+    const opening = /^open:[0-9a-f]{32}$/.test(ticket);
+    const previous = opening ? this.starts.get(ticket) : undefined;
+    const starting = preparing || ticket === 'start' || (opening && !previous);
     let job = starting
       ? [...this.jobs.values()].find((item) => item.key === key && !item.done)
-      : this.jobs.get(ticket);
+      : this.jobs.get(previous ?? ticket);
     if (!starting && job?.key !== key)
       throw new NotFoundException('查询已过期或授权已变化，请重新查询');
+    if (opening && !previous && this.starts.size >= 4096)
+      throw new ServiceUnavailableException('报表查询繁忙，请稍后重试');
     if (!job) {
       if (this.jobs.size >= 64) {
         const finished = [...this.jobs.values()].find((item) => item.done);
@@ -71,6 +79,13 @@ export class ReportWaitService {
     }
     const current = job;
     current.lastRead = Date.now();
+    if (opening) {
+      current.deferred = true;
+      if (!previous) {
+        this.starts.set(ticket, current.id);
+        setTimeout(() => this.starts.delete(ticket), retentionMs).unref();
+      }
+    }
     // Reserving a ticket never launches Doris. Even a lost first response can
     // be retried safely. Only a bound poll (or a legacy start) begins work.
     if (preparing) {
@@ -110,7 +125,7 @@ export class ReportWaitService {
               progress: current.progress,
             });
           },
-          reconnect ? 2500 : waitMs,
+          reconnect || opening ? 2500 : waitMs,
         );
       },
     );

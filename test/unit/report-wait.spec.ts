@@ -49,7 +49,7 @@ describe('slow interactive reports', () => {
       await getBiDay(query, undefined, undefined, 'scope');
       expect(seen).toEqual([
         [id, '1'],
-        ['prepare', undefined],
+        [expect.stringMatching(/^open:[0-9a-f]{32}$/), undefined],
       ]);
       expect(storage.removeItem).toHaveBeenCalled();
     } finally {
@@ -89,32 +89,50 @@ describe('slow interactive reports', () => {
     expect(progress).toHaveBeenCalledWith('正在读取消耗和安装');
   });
 
-  it('recovers a lost reservation and two lost result deliveries without repeating a forced query', async () => {
+  it('serves cached days in one request and recovers lost first deliveries without repeating a forced read', async () => {
     const waits = new ReportWaitService();
     const result = { daily: { state: 'fresh', rows: [{ spend: 42 }] } };
     const run = jest.fn(async () => result);
-    const reservations: string[] = [];
-    let reads = 0;
+    const seen: string[] = [];
     jest.spyOn(axios, 'request').mockImplementation(async (config) => {
       const ticket = String(config.headers?.['X-Report-Wait']);
+      seen.push(ticket);
       const data = await waits.read(ticket, 'day', config.params, run);
-      if (ticket === 'prepare' && 'pendingReportId' in data) {
-        reservations.push(data.pendingReportId);
-        expect(run).not.toHaveBeenCalled();
-        if (reservations.length === 1)
-          throw new axios.AxiosError('network error', 'ERR_NETWORK');
-      } else {
-        expect(ticket).toBe(reservations[0]);
-        if (++reads <= 2)
-          throw new axios.AxiosError('lost result', 'ERR_NETWORK');
-      }
+      if (seen.length === 2 || seen.length === 3)
+        throw new axios.AxiosError('timeout', 'ECONNABORTED');
       return { data };
     });
+    expect(await getBiDay(query)).toEqual(result);
+    expect(seen).toHaveLength(1);
     const day = getBiDay({ ...query, refresh: '1' });
-    await jest.advanceTimersByTimeAsync(5000);
+    await jest.advanceTimersByTimeAsync(4000);
     expect(await day).toEqual(result);
-    expect(reservations).toEqual([reservations[0], reservations[0]]);
-    expect(reads).toBe(3);
+    expect(seen[1]).not.toBe(seen[0]);
+    expect(seen.slice(1)).toEqual([seen[1], seen[1], seen[1]]);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds a client start to its owner, revision and refresh policy and retains legacy reservations', async () => {
+    const waits = new ReportWaitService();
+    const run = jest.fn(async () => ({ rows: [] }));
+    const id = 'open:' + 'a'.repeat(32);
+    const read = (
+      ticket: string,
+      username = 'a',
+      revision = '1',
+      refresh = '1',
+    ) =>
+      personalDataIdentity.run({ username, revision }, () =>
+        waits.read(ticket, 'day', { ...query, refresh }, run),
+      );
+    const reserved = await read('prepare');
+    expect(await read('prepare')).toEqual(reserved);
+    expect(run).not.toHaveBeenCalled();
+    expect(await read(id)).toEqual({ rows: [] });
+    await expect(read(id, 'b')).rejects.toThrow('授权');
+    await expect(read(id, 'a', '2')).rejects.toThrow('授权');
+    await expect(read(id, 'a', '1', '0')).rejects.toThrow('授权');
+    expect(await read(id)).toEqual({ rows: [] });
     expect(run).toHaveBeenCalledTimes(1);
   });
 
@@ -143,11 +161,11 @@ describe('slow interactive reports', () => {
       .spyOn(axios, 'request')
       .mockRejectedValue(new axios.AxiosError('timeout', 'ECONNABORTED'));
     const rejection = expect(getBiDay(query)).rejects.toThrow(
-      /连接决策中心失败（请求超时）/,
+      /确认报表请求失败（请求超时）/,
     );
-    await jest.advanceTimersByTimeAsync(10000);
+    await jest.advanceTimersByTimeAsync(50000);
     await rejection;
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(7);
     request.mockClear();
     const abort = new AbortController();
     const cancelled = getBiDay(query, abort.signal);
@@ -182,9 +200,39 @@ describe('slow interactive reports', () => {
     expect(attempts).toBeGreaterThan(5);
     await jest.advanceTimersByTimeAsync(4000);
     expect(await day).toEqual({ date: query.date });
-    expect(tickets.size).toBe(1);
+    expect([...tickets]).toEqual([
+      expect.stringMatching(/^open:/),
+      expect.stringMatching(/^[a-f0-9-]{36}$/),
+    ]);
     expect(run).toHaveBeenCalledTimes(1);
   });
+  it.each([true, false])(
+    'checks service reachability (%s) without restarting a delayed request',
+    async (ok) => {
+      const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: { ok } });
+      const request = jest
+        .spyOn(axios, 'request')
+        .mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 12000));
+          return { data: { date: query.date } };
+        });
+      const show = jest.fn();
+      const day = getBiDay(query, undefined, show);
+      await jest.advanceTimersByTimeAsync(5999);
+      expect(get).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(6001);
+      expect(get).toHaveBeenCalledWith(
+        '/health/live',
+        expect.objectContaining({ timeout: 3000 }),
+      );
+      expect(show).toHaveBeenLastCalledWith(
+        expect.stringContaining(ok ? '决策中心可达' : '健康检查未收到正常响应'),
+      );
+      expect(await day).toEqual({ date: query.date });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('preserves authorization errors and never retries an expired or mismatched ticket as a new query', async () => {
     const error = Object.assign(new axios.AxiosError('授权已变化'), {
       response: { status: 404 },
@@ -251,7 +299,7 @@ describe('slow interactive reports', () => {
       method: 'post',
       data: body,
       signal,
-      headers: { 'X-Report-Wait': 'prepare' },
+      headers: { 'X-Report-Wait': expect.stringMatching(/^open:/) },
     });
     expect(requests.mock.calls[1][0]).toMatchObject({
       method: 'get',

@@ -103,17 +103,31 @@ async function bootstrap(): Promise<void> {
       try {
         const path = request.path;
         const report = reportPaths.has(path);
+        let authenticatedAt = 0;
         if (report || connectionPaths.has(path)) {
           const start = Date.now();
+          const ticket = request.get('x-report-wait');
+          const phase = !report
+            ? ''
+            : ticket?.startsWith('open:')
+              ? '启动'
+              : ticket === 'prepare'
+                ? '预约'
+                : ticket
+                  ? '续读'
+                  : '直读';
           response.once('close', () => {
             const elapsed = Date.now() - start;
             if (
-              elapsed >= (report ? 12000 : 5000) ||
+              elapsed >=
+                (report && phase !== '启动' && phase !== '预约'
+                  ? 12000
+                  : 5000) ||
               response.statusCode >= 400 ||
               !response.writableFinished
             )
               logger.warn(
-                `${report ? '报表请求' : '连接检查'} ${path} · ${response.writableFinished ? response.statusCode : '客户端已断开'} · ${elapsed}ms`,
+                `${report ? '报表请求' : '连接检查'} ${phase} ${path} · 鉴权${authenticatedAt ? authenticatedAt - start + 'ms' : '未完成'} · ${response.writableFinished ? response.statusCode : '客户端已断开'} · ${elapsed}ms`,
               );
           });
         }
@@ -230,6 +244,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
         const role = await readCenterRole(username);
+        authenticatedAt = Date.now();
         if (
           role === 'designer' &&
           /^\/(api|mcp|openapi)(\/|$)/i.test(request.path) &&
