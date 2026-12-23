@@ -119,6 +119,9 @@ export class PaidGrowthService {
     // An extra unbounded FIFO here hides requests from its fairness policy.
     return this.fetcher.queryMetric(args, 4000);
   }
+  lastDorisRead() {
+    return this.fetcher.lastDorisRead();
+  }
   constructor(
     private readonly database: LocalDatabaseService,
     private readonly fetcher: GrowthDataFetchService,

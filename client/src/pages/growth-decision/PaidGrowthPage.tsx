@@ -1,3 +1,8 @@
+import {
+  blockedReport,
+  lostReportConnection,
+  slowReport,
+} from '@shared/report-failure';
 import { detect } from '@shared/desk';
 import { indexItems } from './DeskTools';
 import { QuickActions, PageLinks } from './ReportLinks';
@@ -601,15 +606,18 @@ export default function PaidGrowthPage({ active }: { active: boolean }) {
         saveStored('sessionStorage', resumeKey, null);
         setBusy(false);
         setProgress('');
+        const issues = [...next.values()].flatMap((day) =>
+          parts.map((part) => day[part].message || ''),
+        );
         retryRef.current =
           !retryOnly &&
+          !issues.some((message) => blockedReport.test(message)) &&
           (connectionInterrupted ||
-            [...next.values()].some((d) =>
-              parts.some((k) =>
-                /超时|连接失败|暂停排队|query_metric|网络中断/.test(
-                  d[k].message || '',
-                ),
-              ),
+            issues.some(
+              (message) =>
+                slowReport.test(message) ||
+                lostReportConnection(message) ||
+                /query_metric/.test(message),
             ));
         setFailedDates(failures);
       }

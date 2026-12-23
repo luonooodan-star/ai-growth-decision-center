@@ -1,3 +1,4 @@
+import { queryRejection } from '@server/modules/growth-decision/doris-query-failure';
 import {
   completeBiQuery,
   optimizerReportDimensions,
@@ -563,6 +564,84 @@ describe('MCP session reuse', () => {
       expect(calls).toHaveLength(1);
     },
   );
+  test('an open SSE socket completes on the matching result and ignores other requests', async () => {
+    const { read, transport } = setup();
+    await read();
+    const cancel = jest.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        const emit = (text: string) =>
+          controller.enqueue(new TextEncoder().encode(text));
+        emit(
+          ': keepalive\r\n\r\ndata: {"method":"notifications/progress"}\n\ndata: {"id":2,"result":{}}\n\nda',
+        );
+        emit(
+          'ta: {"id":3,\r\ndata: "result":{"structuredContent":{"rows":[{"spend":42}]}}}\r\n\r',
+        );
+        emit('\n');
+      },
+      cancel,
+    });
+    transport.mockResolvedValueOnce(
+      new Response(stream, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    expect((await read()).rows).toEqual([{ spend: 42 }]);
+    expect(cancel).toHaveBeenCalled();
+  });
+  test('database disconnect on a combined page retries unchanged once without splitting', async () => {
+    const { service, calls, replies } = setup();
+    const message = 'Error executing tool query_metric: 数据库连接失败';
+    expect(queryRejection(new Error(message))).toBe(false);
+    replies.push({
+      result: { isError: true, content: [{ type: 'text', text: message }] },
+    });
+    const args = {
+      dataset: 'daily',
+      limit: 4000,
+      filters_json: '{"campaign_id":["1","2"]}',
+    };
+    await personalDataIdentity.run(
+      { username: 'a', revision: '1' },
+      async () => {
+        expect((await service.queryMetric(args, 4000)).rows).toHaveLength(1);
+        expect(service.lastDorisRead()?.status).toBe('成功');
+      },
+    );
+    expect(calls).toEqual([
+      ['s1', 2],
+      ['s2', 2],
+    ]);
+    expect(service.lastDorisRead()).toBeUndefined();
+  });
+  test('tool errors count toward the per-user circuit breaker even under HTTP 200', async () => {
+    const { read, calls, replies, service } = setup();
+    for (let i = 0; i < 3; i++) {
+      replies.push({
+        result: {
+          isError: true,
+          content: [{ type: 'text', text: 'query timeout' }],
+        },
+      });
+      await expect(read()).rejects.toThrow('timeout');
+    }
+    await expect(read()).rejects.toThrow('暂停排队');
+    expect(calls).toHaveLength(3);
+    expect(
+      personalDataIdentity.run(
+        { username: 'a', revision: '1' },
+        () => service.lastDorisRead()?.status,
+      ),
+    ).toContain('超时');
+    await read('b');
+  });
+  test('gateway timeout does not prompt for authorization or replay a slow query', async () => {
+    const { read, fail, calls } = setup();
+    fail(504);
+    await expect(read()).rejects.toThrow('504：网关超时');
+    expect(calls).toHaveLength(1);
+  });
   test('simultaneous queries never use the same session', async () => {
     const { read, calls } = setup();
     await read();

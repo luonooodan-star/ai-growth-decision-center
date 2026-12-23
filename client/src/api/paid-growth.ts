@@ -94,18 +94,23 @@ async function readReport<T extends object>(
       /* optional */
     }
   };
-  const delays = [1000, 2500, 5000];
+  const reservationDelays = [1000, 2500, 5000];
+  const resumeDelays = [...reservationDelays, 8000, 12000, 16000];
+  let shortPoll = false;
   let retryUntil = Date.now() + 75000;
   let retries = 0;
   while (true) {
     try {
       const { data } = await axios.request<T | PendingReport>({
         ...request,
-        headers: { 'X-Report-Wait': ticket },
+        headers: {
+          'X-Report-Wait': ticket,
+          ...(shortPoll ? { 'X-Report-Reconnect': '1' } : {}),
+        },
         timeout: Math.max(
           1,
           Math.min(
-            ticket === 'prepare' ? 10000 : 45000,
+            ticket === 'prepare' ? 10000 : shortPoll ? 15000 : 30000,
             retryUntil - Date.now(),
           ),
         ),
@@ -141,6 +146,10 @@ async function readReport<T extends object>(
         remember();
         throw error;
       }
+      // Keep the original ticket through short network outages. On reconnect
+      // ask for shorter heartbeats, without starting another Doris read.
+      if (ticket !== 'prepare') shortPoll = true;
+      const delays = ticket === 'prepare' ? reservationDelays : resumeDelays;
       const delay = delays[retries];
       const reason = status
         ? `HTTP ${status}`

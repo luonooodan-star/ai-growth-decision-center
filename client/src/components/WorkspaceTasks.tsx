@@ -255,6 +255,7 @@ export function TaskMenu() {
 export function ConnectionMenu() {
   const auth = useAuthorization();
   const { snapshot, refresh } = useStandardsCatalog();
+  const [doris, setDoris] = useState('未检查');
   const [db, setDb] = useState('未检查'),
     [tt, setTt] = useState('未检查');
   const [open, setOpen] = useState(false);
@@ -264,10 +265,29 @@ export function ConnectionMenu() {
     const abort = new AbortController();
     const config = { signal: abort.signal, timeout: 4000 };
     setDb('检查中');
+    setDoris('检查中');
     setTt('检查中');
     void axios.get('/api/growth-decision/bi/storage-status', config).then(
-      () => setDb('可读取'),
-      () => setDb('检查未完成'),
+      ({ data }) => {
+        if (abort.signal.aborted) return;
+        setDb(data.ok ? '可读取' : '检查未完成');
+        setDoris(
+          data.doris
+            ? data.doris.status +
+                ' · ' +
+                new Date(data.doris.at).toLocaleString('zh-CN', {
+                  hour12: false,
+                })
+            : '暂无查询记录',
+        );
+      },
+      (error) => {
+        if (abort.signal.aborted) return;
+        setDb(
+          error.response?.status >= 500 ? '服务端检查失败' : '未收到检查结果',
+        );
+        setDoris('检查未完成');
+      },
     );
     void axios.get('/api/center/tiktok/balances/alert', config).then(
       ({ data }) =>
@@ -283,21 +303,40 @@ export function ConnectionMenu() {
     );
     return () => abort.abort();
   }, [open, auth.role, revision]);
-  const trouble =
-    auth.diagnostic === 'CENTER_REQUEST_FAILED' ||
-    !auth.dorisConfigured ||
-    !!snapshot.warning ||
-    (auth.role !== 'designer' && auth.meta !== 'authorized');
+  const checkingIdentity = !auth.username && auth.checking;
+  const identityFailed = auth.diagnostic === 'CENTER_REQUEST_FAILED';
+  const warning = checkingIdentity
+    ? ''
+    : identityFailed
+      ? '检查决策中心'
+      : !auth.dorisConfigured
+        ? '检查 Doris 授权'
+        : snapshot.warning
+          ? '检查指标库'
+          : auth.role !== 'designer' &&
+              auth.meta !== 'checking' &&
+              auth.meta !== 'authorized'
+            ? '检查 Meta'
+            : '';
+  const checking = checkingIdentity || auth.meta === 'checking';
   const services = [
     [
-      '决策中心',
-      auth.diagnostic === 'CENTER_REQUEST_FAILED' ? '连接异常' : '已连接',
+      '决策中心身份',
+      checkingIdentity ? '检查中' : identityFailed ? '检查未完成' : '已验证',
     ],
-    ['Doris 授权', auth.dorisConfigured ? '已配置' : '待配置'],
+    [
+      'Doris 授权',
+      checkingIdentity || identityFailed
+        ? '待确认'
+        : auth.dorisConfigured
+          ? '已配置'
+          : '待配置',
+    ],
     ...(auth.role === 'designer'
       ? []
       : [
           ['本地数据库', db],
+          ['最近一次 Doris 查询', doris],
           [
             '指标库',
             snapshot.warning
@@ -310,11 +349,13 @@ export function ConnectionMenu() {
           ],
           [
             'Meta',
-            auth.meta === 'authorized'
-              ? '已授权'
-              : auth.meta === 'checking'
-                ? '检查中'
-                : auth.reason || '待检查',
+            identityFailed
+              ? '待确认'
+              : auth.meta === 'authorized'
+                ? '已授权'
+                : auth.meta === 'checking'
+                  ? '检查中'
+                  : auth.reason || '待检查',
           ],
           ['TT 余额', tt],
         ]),
@@ -323,10 +364,15 @@ export function ConnectionMenu() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         className={
-          'text-xs ' + (trouble ? 'text-amber-700' : 'text-emerald-700')
+          'text-xs ' +
+          (warning
+            ? 'text-amber-700'
+            : checking
+              ? 'text-slate-500'
+              : 'text-emerald-700')
         }
       >
-        {trouble ? '检查连接' : '连接状态'} ⌄
+        {warning || (checking ? '连接检查中' : '连接状态')} ⌄
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[min(360px,92vw)] text-sm">
         <strong>服务与授权</strong>

@@ -1,3 +1,5 @@
+import { readMcpEvent } from './doris-mcp-response';
+import { lostReportConnection } from '@shared/report-failure';
 import { queryHealth } from './doris-query-gate';
 import {
   ConflictException,
@@ -2450,6 +2452,11 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     try {
       return await this.executeQueryMetric(args);
     } catch (error) {
+      if (error instanceof Error && lostReportConnection(error.message)) {
+        // Release the gate during backoff, then retry the identical read once.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return this.executeQueryMetric(args, true);
+      }
       // For a single date, a date group is equivalent to the ungrouped total.
       const dateField =
         args.dataset === 'bi_ads.ads_paid_acquisition_daily'
@@ -2516,11 +2523,15 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
     const queuedAt = Date.now();
     let startedAt: number | undefined;
     const background = dorisWorkPriority.getStore() === 'background';
-    const result: unknown = await this.queryGate
+    return this.queryGate
       .run(
         () => {
           startedAt = Date.now();
-          return this.callMcpTool('query_metric', argumentsValue, freshSession);
+          return this.callMcpTool(
+            'query_metric',
+            argumentsValue,
+            freshSession,
+          ).then((result: unknown) => this.parseMetric(result));
         },
         personalScopeKey(),
         background,
@@ -2535,6 +2546,12 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
           );
         }
       });
+  }
+  lastDorisRead() {
+    return this.queryGate.lastRead(personalScopeKey());
+  }
+
+  private parseMetric(result: unknown): DorisQueryResult {
     const object: Record<string, unknown> | undefined =
       typeof result === 'object' && result !== null
         ? (result as Record<string, unknown>)
@@ -2732,7 +2749,10 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(45_000),
     });
-    const raw = await response.text();
+    const contentType = response.headers.get('content-type') || '';
+    const stream =
+      response.ok && response.body && /text\/event-stream/i.test(contentType);
+    const raw = stream ? '' : await response.text();
     if (
       sessionId &&
       (response.status === 404 ||
@@ -2740,12 +2760,33 @@ export class GrowthDataFetchService implements OnModuleInit, OnModuleDestroy {
           /invalid session|session (?:id )?(?:expired|not found)/i.test(raw)))
     )
       throw new ExpiredMcpSession('Doris MCP 会话已失效，请重新查询');
-    if (!response.ok)
-      throw new Error(
-        `Doris MCP HTTP ${response.status}：请检查本人的授权及数据权限`,
-      );
-    const contentType = response.headers.get('content-type') || '';
-    const payload: unknown = parseMcpHttpPayload(raw, contentType);
+    if (!response.ok) {
+      const status = response.status;
+      const detail =
+        status === 401 || status === 403
+          ? '请检查本人的授权及数据权限'
+          : status === 429
+            ? '请求限流，请稍后重试'
+            : status === 504
+              ? '网关超时'
+              : status >= 500
+                ? '上游服务暂不可用'
+                : '请求未被接受';
+      throw new Error('Doris MCP HTTP ' + status + '：' + detail);
+    }
+    if (stream && body.id === undefined)
+      void response.body?.cancel().catch(() => undefined);
+    const payload: unknown =
+      stream && body.id !== undefined
+        ? await readMcpEvent(response, body.id)
+        : parseMcpHttpPayload(raw, contentType);
+    if (
+      payload &&
+      typeof payload === 'object' &&
+      'id' in payload &&
+      payload.id !== body.id
+    )
+      throw new Error('Doris MCP 返回的请求编号不匹配');
     return {
       payload,
       sessionId: response.headers.get('mcp-session-id') || sessionId,

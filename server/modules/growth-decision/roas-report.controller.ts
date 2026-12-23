@@ -29,9 +29,14 @@ export class RoasReportController {
   @Post() query(
     @Body() q: CreativeAnalysisQuery,
     @Headers('x-report-wait') ticket?: string,
+    @Headers('x-report-reconnect') reconnect?: string,
   ) {
-    return this.waits.read(ticket, 'roas', q, (progress) =>
-      this.service.query(q, progress),
+    return this.waits.read(
+      ticket,
+      'roas',
+      q,
+      (progress) => this.service.query(q, progress),
+      reconnect === '1',
     );
   }
 }

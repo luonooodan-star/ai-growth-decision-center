@@ -33,6 +33,7 @@ export class ReportWaitService {
     kind: 'day' | 'campaign-history' | 'channel-spend' | 'roas',
     query: object,
     run: (progress?: (message: string) => void) => Promise<T>,
+    reconnect = false,
   ) {
     if (!ticket) return run();
     const user = centerIdentity.getStore();
@@ -101,13 +102,16 @@ export class ReportWaitService {
     let timer: NodeJS.Timeout | undefined;
     const pending = new Promise<{ pendingReportId: string; progress: string }>(
       (resolve) => {
-        timer = setTimeout(() => {
-          current.deferred = true;
-          resolve({
-            pendingReportId: current.id,
-            progress: current.progress,
-          });
-        }, waitMs);
+        timer = setTimeout(
+          () => {
+            current.deferred = true;
+            resolve({
+              pendingReportId: current.id,
+              progress: current.progress,
+            });
+          },
+          reconnect ? 2500 : waitMs,
+        );
       },
     );
     try {

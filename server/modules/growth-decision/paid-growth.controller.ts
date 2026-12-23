@@ -27,8 +27,13 @@ export class PaidGrowthController {
   @Post('maintenance') maintenance(@Headers('x-storage-action') mode: string) {
     return maintenance(mode);
   }
-  @Get('storage-status') storageStatus() {
-    return this.db.checkReportStorage();
+  @Get('storage-status')
+  @Header('Cache-Control', 'private, no-store')
+  storageStatus() {
+    return {
+      ...this.db.checkReportStorage(),
+      doris: this.service.lastDorisRead(),
+    };
   }
   @Get('standards') standards(): MetricStandardProduct[] {
     return this.db.listMetricStandards();
@@ -39,9 +44,14 @@ export class PaidGrowthController {
   @Get('day') day(
     @Query() query: BiQuery,
     @Headers('x-report-wait') ticket?: string,
+    @Headers('x-report-reconnect') reconnect?: string,
   ) {
-    return this.waits.read(ticket, 'day', query, (progress) =>
-      this.service.day(query, progress),
+    return this.waits.read(
+      ticket,
+      'day',
+      query,
+      (progress) => this.service.day(query, progress),
+      reconnect === '1',
     );
   }
   @Get('intraday') intraday(@Query() q: BiQuery & { at: string }) {
@@ -50,9 +60,14 @@ export class PaidGrowthController {
   @Get('campaign-history') campaignHistory(
     @Query() query: BiCampaignHistoryQuery,
     @Headers('x-report-wait') ticket?: string,
+    @Headers('x-report-reconnect') reconnect?: string,
   ) {
-    return this.waits.read(ticket, 'campaign-history', query, () =>
-      this.service.campaignHistory(query),
+    return this.waits.read(
+      ticket,
+      'campaign-history',
+      query,
+      () => this.service.campaignHistory(query),
+      reconnect === '1',
     );
   }
   @Get('channel-spend') channelSpend(
@@ -60,12 +75,14 @@ export class PaidGrowthController {
     @Query('appId') appId: string,
     @Headers('x-report-wait') ticket?: string,
     @Query('refresh') refresh?: string,
+    @Headers('x-report-reconnect') reconnect?: string,
   ) {
     return this.waits.read(
       ticket,
       'channel-spend',
       { date, appId, refresh },
       () => this.service.channelSpend(date, appId, refresh === '1'),
+      reconnect === '1',
     );
   }
   @Get('adjustment-day') adjustmentDay(@Query() query: AdjustmentQuery) {

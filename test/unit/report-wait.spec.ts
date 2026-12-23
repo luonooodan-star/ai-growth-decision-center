@@ -157,6 +157,34 @@ describe('slow interactive reports', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps one ticket across four dropped polls and requests a short heartbeat on reconnect', async () => {
+    const waits = new ReportWaitService();
+    const run = jest.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 23000));
+      return { date: query.date };
+    });
+    let attempts = 0;
+    const tickets = new Set<string>();
+    jest.spyOn(axios, 'request').mockImplementation(async (config) => {
+      const ticket = String(config.headers?.['X-Report-Wait']);
+      const reconnect = config.headers?.['X-Report-Reconnect'] === '1';
+      const data = waits.read(ticket, 'day', config.params, run, reconnect);
+      if (ticket !== 'prepare') {
+        tickets.add(ticket);
+        expect(reconnect).toBe(attempts > 0);
+        if (++attempts <= 4)
+          throw new axios.AxiosError('connection lost', 'ERR_NETWORK');
+      }
+      return { data: await data };
+    });
+    const day = getBiDay({ ...query, refresh: '1' });
+    await jest.advanceTimersByTimeAsync(19500);
+    expect(attempts).toBeGreaterThan(5);
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(await day).toEqual({ date: query.date });
+    expect(tickets.size).toBe(1);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
   it('preserves authorization errors and never retries an expired or mismatched ticket as a new query', async () => {
     const error = Object.assign(new axios.AxiosError('授权已变化'), {
       response: { status: 404 },

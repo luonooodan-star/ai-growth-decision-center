@@ -1,3 +1,8 @@
+import {
+  lostReportConnection,
+  blockedReport,
+  slowReport,
+} from '@shared/report-failure';
 import { AsyncLocalStorage } from 'node:async_hooks';
 export const dorisWorkPriority = new AsyncLocalStorage<'background'>();
 /** Two total permits; background work may use at most one, behind interactive work. */
@@ -15,6 +20,16 @@ export const queryHealth = {
   paused: 0,
 };
 export class DorisQueryGate {
+  private readonly recent = new Map<string, { at: number; status: string }>();
+  lastRead(scope: string) {
+    return this.recent.get(scope);
+  }
+  private record(scope: string, status: string) {
+    this.recent.delete(scope);
+    this.recent.set(scope, { at: Date.now(), status });
+    if (this.recent.size > 128)
+      this.recent.delete(this.recent.keys().next().value!);
+  }
   private failures = new Map<string, { count: number; at: number }>();
   private check(scope: string, background: boolean) {
     const last = this.failures.get(scope);
@@ -121,17 +136,27 @@ export class DorisQueryGate {
         const value = await action();
         queryHealth.completed++;
         queryHealth.lastSuccess = Date.now();
+        this.record(scope, '成功');
         this.failures.delete(scope);
         return value;
       } catch (e) {
         queryHealth.failed++;
         queryHealth.lastFailure = Date.now();
-        if (
-          e instanceof Error &&
-          /ECONN|ETIMEDOUT|timeout|fetch failed|超时|连接中断|socket hang up/i.test(
-            e.message,
-          )
-        ) {
+        const message = e instanceof Error ? e.message : '';
+        const disconnected = lostReportConnection(message);
+        const timedOut =
+          !blockedReport.test(message) && slowReport.test(message);
+        this.record(
+          scope,
+          disconnected
+            ? '连接中断'
+            : timedOut
+              ? '超时或排队受限'
+              : blockedReport.test(message)
+                ? '权限或频率受限'
+                : '查询失败',
+        );
+        if (disconnected || timedOut) {
           const now = Date.now(),
             last = this.failures.get(scope);
           this.failures.set(scope, {
